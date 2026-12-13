@@ -1069,9 +1069,13 @@ async function handleInfract(interaction) {
     return interaction.reply({ content: "I can't infract myself.", ephemeral: true });
   }
 
-  const member =
+  let member =
     interaction.options.getMember('user') ??
     (await guild.members.fetch(user.id).catch(() => null));
+
+  if (member && type.value === 'staff_demotion') {
+    member = await guild.members.fetch({ user: user.id, force: true }).catch(() => member);
+  }
 
   if (member && member.roles.highest.position >= botMember.roles.highest.position) {
     return interaction.reply({
@@ -1228,10 +1232,16 @@ async function demoteMemberOneRank(member, reason) {
 
   const rolesToRemove = PROMOTION_LADDER.map((rank, index) =>
     index !== toIndex ? guild.roles.cache.get(rank.roleId) : null,
-  ).filter((role) => role && member.roles.cache.has(role.id));
+  ).filter((role) => role && role.id !== newRole?.id && member.roles.cache.has(role.id));
 
-  if (newRole) await member.roles.add(newRole, reason);
+  console.log(
+    `[rank] infract demote ${member.user.tag}: ${fromIndex} -> ${toIndex}; remove [${
+      rolesToRemove.map((role) => role.name).join(', ') || 'none'
+    }]; add ${newRole?.name ?? 'none'}`,
+  );
+
   if (rolesToRemove.length) await member.roles.remove(rolesToRemove, reason);
+  if (newRole) await member.roles.add(newRole, reason);
 
   return {
     changed: true,
@@ -1273,13 +1283,17 @@ async function handleRankChange(interaction, action) {
     });
   }
 
-  const member =
+  let member =
     interaction.options.getMember('user') ??
     (await guild.members.fetch(user.id).catch(() => null));
 
   if (!member) {
     return interaction.reply({ content: 'That user is not in this server.', ephemeral: true });
   }
+
+  // Force a fresh copy: a cached member can miss role changes made seconds
+  // earlier, which makes demotions land on the wrong rank.
+  member = await guild.members.fetch({ user: user.id, force: true }).catch(() => member);
 
   const invoker = interaction.member;
   const isOwner = guild.ownerId === interaction.user.id;
@@ -1359,13 +1373,19 @@ async function handleRankChange(interaction, action) {
 
   const rolesToRemove = PROMOTION_LADDER.filter((_, index) => index !== toIndex)
     .map((rank) => guild.roles.cache.get(rank.roleId))
-    .filter((role) => role && member.roles.cache.has(role.id));
+    .filter((role) => role && role.id !== newRole?.id && member.roles.cache.has(role.id));
 
   const auditReason = `${action} by ${interaction.user.tag}: ${reason}`;
 
+  console.log(
+    `[rank] ${action} ${user.tag}: ${fromIndex} -> ${toIndex}; remove [${
+      rolesToRemove.map((role) => role.name).join(', ') || 'none'
+    }]; add ${newRole?.name ?? 'none'}`,
+  );
+
   try {
-    if (newRole) await member.roles.add(newRole, auditReason);
     if (rolesToRemove.length) await member.roles.remove(rolesToRemove, auditReason);
+    if (newRole) await member.roles.add(newRole, auditReason);
   } catch (error) {
     console.error(`Failed to ${action} ${user.tag}:`, error);
     return interaction.reply({
@@ -1377,14 +1397,14 @@ async function handleRankChange(interaction, action) {
   const fromLabel = fromIndex >= 0 ? PROMOTION_LADDER[fromIndex].name : 'No staff rank';
   const toLabel = newRank ? newRank.name : 'No staff rank';
 
+  // Downward moves are punishments: post them in #infractions. Promotions stay
+  // in #promotions. /setrank follows the direction of the change.
+  const isDemotion = toIndex < fromIndex;
+  const recordChannelId = isDemotion ? CHANNELS.infractions : CHANNELS.promotions;
+
   const embed = {
-    color: action === 'demote' ? 0xed4245 : action === 'promote' ? 0x57f287 : 0xfee75c,
-    title:
-      action === 'promote'
-        ? 'Staff Promotion'
-        : action === 'demote'
-          ? 'Staff Demotion'
-          : 'Staff Rank Change',
+    color: isDemotion ? 0xed4245 : 0x57f287,
+    title: isDemotion ? 'Staff Demotion' : 'Staff Promotion',
     description: `<@${user.id}> — **${fromLabel}** → **${toLabel}**`,
     fields: [
       { name: 'Reason', value: reason },
@@ -1394,16 +1414,16 @@ async function handleRankChange(interaction, action) {
   };
 
   await interaction.reply({
-    content: `${user.tag}: **${fromLabel}** → **${toLabel}** — posted in <#${CHANNELS.promotions}>`,
+    content: `${user.tag}: **${fromLabel}** → **${toLabel}** — posted in <#${recordChannelId}>`,
     ephemeral: true,
   });
 
   await applyNicknamePrefix(member, newRank?.prefix ?? null, auditReason);
 
-  const promotionsChannel = await getTextChannel(guild, CHANNELS.promotions);
-  if (promotionsChannel) {
-    await promotionsChannel.send({ embeds: [embed] }).catch((error) => {
-      console.error('Failed to post promotion:', error);
+  const recordChannel = await getTextChannel(guild, recordChannelId);
+  if (recordChannel) {
+    await recordChannel.send({ embeds: [embed] }).catch((error) => {
+      console.error(`Failed to post ${isDemotion ? 'demotion' : 'promotion'}:`, error);
     });
   }
 

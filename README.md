@@ -71,7 +71,7 @@ Ladder, bottom → top:
 - `/promote` adds the next rank and removes the old one; `/demote` goes one step down; `/setrank` jumps to any rank.
 - `/demote` from **Trial Moderator** removes the staff rank entirely.
 - Only **Owner**, **Developer**, and **Community Manager** roles (or the server owner) can use these commands.
-- Promotions/demotions are announced in **#promotions** and logged in **#staff-logs**.
+- Promotions are announced in **#promotions**; demotions (including a lower `/setrank`) are announced in **#infractions**. Both are logged in **#staff-logs**.
 - The bot's role must stay above the staff ladder (it currently is).
 
 ## Rank prefixes
