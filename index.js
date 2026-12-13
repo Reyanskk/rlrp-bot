@@ -1,0 +1,1045 @@
+require('dotenv').config();
+
+const {
+  Client,
+  GatewayIntentBits,
+  Events,
+  REST,
+  Routes,
+  SlashCommandBuilder,
+  PermissionFlagsBits,
+} = require('discord.js');
+const {
+  INFRACTIONS,
+  STAFF_ROLE_KEYWORDS,
+  PROMOTION_LADDER,
+  PROMOTION_MANAGER_ROLE_IDS,
+  CHANNELS,
+  STAFF_APPLY_ROLE_IDS,
+  STAFF_APPLY_BUTTON_ID,
+} = require('./config');
+
+const token = process.env.DISCORD_TOKEN;
+const clientId = process.env.CLIENT_ID;
+const guildId = process.env.GUILD_ID || undefined;
+
+if (!token) {
+  console.error('Missing DISCORD_TOKEN. Copy .env.example to .env and paste your bot token.');
+  process.exit(1);
+}
+if (!clientId) {
+  console.error('Missing CLIENT_ID in .env.');
+  process.exit(1);
+}
+
+const commands = [
+  new SlashCommandBuilder()
+    .setName('ping')
+    .setDescription('Check that the bot is alive and measure latency'),
+  new SlashCommandBuilder()
+    .setName('help')
+    .setDescription('List the available commands'),
+  new SlashCommandBuilder()
+    .setName('serverinfo')
+    .setDescription('Show information about this server'),
+  new SlashCommandBuilder()
+    .setName('addrole')
+    .setDescription('Add a role to a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles)
+    .addUserOption((option) =>
+      option.setName('user').setDescription('The member to give the role to').setRequired(true),
+    )
+    .addRoleOption((option) =>
+      option.setName('role').setDescription('The role to add').setRequired(true),
+    ),
+  new SlashCommandBuilder()
+    .setName('removerole')
+    .setDescription('Remove a role from a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles)
+    .addUserOption((option) =>
+      option.setName('user').setDescription('The member to remove the role from').setRequired(true),
+    )
+    .addRoleOption((option) =>
+      option.setName('role').setDescription('The role to remove').setRequired(true),
+    ),
+  new SlashCommandBuilder()
+    .setName('infract')
+    .setDescription('Issue an infraction and apply the matching role or ban')
+    .addUserOption((option) =>
+      option.setName('user').setDescription('The member to infract').setRequired(true),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('infraction')
+        .setDescription('The infraction to issue')
+        .setRequired(true)
+        .addChoices(...INFRACTIONS.map(({ label, value }) => ({ name: label, value }))),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('reason')
+        .setDescription('Why this infraction is being issued')
+        .setRequired(true)
+        .setMaxLength(500),
+    ),
+  new SlashCommandBuilder()
+    .setName('promote')
+    .setDescription('Promote a staff member to the next rank')
+    .addUserOption((option) =>
+      option.setName('user').setDescription('The staff member to promote').setRequired(true),
+    )
+    .addStringOption((option) =>
+      option.setName('reason').setDescription('Why they are being promoted').setMaxLength(300),
+    ),
+  new SlashCommandBuilder()
+    .setName('demote')
+    .setDescription('Demote a staff member to the previous rank')
+    .addUserOption((option) =>
+      option.setName('user').setDescription('The staff member to demote').setRequired(true),
+    )
+    .addStringOption((option) =>
+      option.setName('reason').setDescription('Why they are being demoted').setMaxLength(300),
+    ),
+  new SlashCommandBuilder()
+    .setName('setrank')
+    .setDescription('Set a staff member to a specific rank')
+    .addUserOption((option) =>
+      option.setName('user').setDescription('The staff member').setRequired(true),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('rank')
+        .setDescription('The rank to set')
+        .setRequired(true)
+        .addChoices(
+          ...PROMOTION_LADDER.map((rank, index) => ({ name: rank.name, value: String(index) })),
+        ),
+    )
+    .addStringOption((option) =>
+      option.setName('reason').setDescription('Why the rank is being set').setMaxLength(300),
+    ),
+  new SlashCommandBuilder()
+    .setName('ranks')
+    .setDescription('Show the staff promotion ladder'),
+  new SlashCommandBuilder()
+    .setName('syncprefixes')
+    .setDescription('Apply rank prefixes to staff and [BOT] to bots')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageNicknames),
+].map((command) => command.toJSON());
+
+let client;
+
+const rest = new REST().setToken(token);
+async function registerCommandsForGuild(guild) {
+  await rest.put(Routes.applicationGuildCommands(clientId, guild.id), {
+    body: commands,
+  });
+  console.log(`Registered ${commands.length} slash commands in ${guild.name} (${guild.id})`);
+}
+
+async function registerCommandsForAllGuilds() {
+  if (guildId) {
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      console.warn(`GUILD_ID is set to ${guildId}, but the bot is not in that server yet.`);
+      return;
+    }
+    await registerCommandsForGuild(guild);
+    return;
+  }
+
+  if (client.guilds.cache.size === 0) {
+    console.log('Not in any servers yet — commands will register when the bot is invited.');
+    return;
+  }
+
+  for (const guild of client.guilds.cache.values()) {
+    try {
+      await registerCommandsForGuild(guild);
+    } catch (error) {
+      console.error(`Failed to register commands in ${guild.name}:`, error);
+    }
+  }
+}
+
+function registerClientHandlers(client) {
+client.once(Events.ClientReady, async (readyClient) => {
+  console.log(`Logged in as ${readyClient.user.tag}`);
+
+  try {
+    await registerCommandsForAllGuilds();
+  } catch (error) {
+    console.error('Failed to register slash commands:', error);
+  }
+});
+
+client.on(Events.GuildCreate, async (guild) => {
+  try {
+    await registerCommandsForGuild(guild);
+  } catch (error) {
+    console.error(`Failed to register commands in ${guild.name}:`, error);
+  }
+});
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (interaction.isButton()) {
+    if (interaction.customId === STAFF_APPLY_BUTTON_ID) {
+      await handleBecomeStaff(interaction);
+    }
+    return;
+  }
+
+  if (!interaction.isChatInputCommand()) return;
+
+  // Keep staff nicknames in step with their rank, even when the rank was
+  // changed by hand in Server Settings instead of /promote.
+  if (interaction.member && typeof interaction.member.setNickname === 'function') {
+    syncRankPrefix(interaction.member, 'Automatic rank prefix sync').catch(() => {});
+  }
+
+  try {
+    switch (interaction.commandName) {
+      case 'ping': {
+        const sent = await interaction.reply({ content: 'Pinging...', fetchReply: true });
+        const roundtrip = sent.createdTimestamp - interaction.createdTimestamp;
+        await interaction.editReply(
+          `Pong! Roundtrip: ${roundtrip}ms | WebSocket: ${Math.round(client.ws.ping)}ms`,
+        );
+        break;
+      }
+
+      case 'help':
+        await interaction.reply({
+          content: [
+            '**Commands**',
+            '`/ping` — check latency',
+            '`/help` — show this message',
+            '`/serverinfo` — show server details',
+            '`/addrole` — add a role to a member (Manage Roles)',
+            '`/removerole` — remove a role from a member (Manage Roles)',
+            '`/infract` — apply an infraction role or ban (staff) — posts to #infractions',
+            '`/promote` — move a staff member up one rank (Owner/Developer/CM)',
+            '`/demote` — move a staff member down one rank (Owner/Developer/CM)',
+            '`/setrank` — set a staff member’s exact rank (Owner/Developer/CM)',
+            '`/ranks` — show the staff promotion ladder and its prefixes',
+            '`/syncprefixes` — re-apply rank prefixes and BOT tags to nicknames',
+          ].join('\n'),
+          ephemeral: true,
+        });
+        break;
+
+      case 'serverinfo': {
+        const { guild } = interaction;
+        await interaction.reply({
+          content: [
+            `**${guild.name}**`,
+            `Members: ${guild.memberCount}`,
+            `Owner: <@${guild.ownerId}>`,
+            `Created: <t:${Math.floor(guild.createdTimestamp / 1000)}:D>`,
+          ].join('\n'),
+          ephemeral: true,
+        });
+        break;
+      }
+
+      case 'addrole':
+        await handleRoleChange(interaction, 'add');
+        break;
+
+      case 'removerole':
+        await handleRoleChange(interaction, 'remove');
+        break;
+
+      case 'infract':
+        await handleInfract(interaction);
+        break;
+
+      case 'promote':
+        await handleRankChange(interaction, 'promote');
+        break;
+
+      case 'demote':
+        await handleRankChange(interaction, 'demote');
+        break;
+
+      case 'setrank':
+        await handleRankChange(interaction, 'setrank');
+        break;
+
+      case 'ranks':
+        await showRanks(interaction);
+        break;
+
+      case 'syncprefixes':
+        await syncAllPrefixes(interaction);
+        break;
+
+      default:
+        await interaction.reply({ content: 'Unknown command.', ephemeral: true });
+    }
+  } catch (error) {
+    console.error(`Error handling /${interaction.commandName}:`, error);
+
+    const reply = { content: 'Something went wrong running that command.', ephemeral: true };
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(reply).catch(() => {});
+    } else {
+      await interaction.reply(reply).catch(() => {});
+    }
+  }
+});
+
+client.on(Events.Error, (error) => console.error('Client error:', error));
+
+  // When a staff role is added or removed by hand, resync that member's prefix.
+  client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+    if (oldMember.roles.cache.equals(newMember.roles.cache)) return;
+    syncRankPrefix(newMember, 'Staff roles changed').catch(() => {});
+  });
+}
+
+const ALL_PREFIXES = [...PROMOTION_LADDER.map((rank) => rank.prefix), 'BOT'];
+const NICKNAME_MAX_LENGTH = 32;
+const RANK_PREFIX_PARSE = new RegExp(
+  `^\\[(?:${ALL_PREFIXES.join('|')})\\](\\s*\\|\\s*|\\s+)(.*)$`,
+);
+
+function rankPrefixForMember(member) {
+  for (let index = PROMOTION_LADDER.length - 1; index >= 0; index--) {
+    if (member.roles.cache.has(PROMOTION_LADDER[index].roleId)) {
+      return PROMOTION_LADDER[index].prefix;
+    }
+  }
+  return null;
+}
+
+// Splits "[SA] | Alex" into its separator and "Alex". Names without a known
+// rank/BOT prefix come back untouched.
+function parseNickname(name) {
+  const match = String(name).match(RANK_PREFIX_PARSE);
+  if (!match) return { separator: null, base: String(name).trim() };
+  return {
+    separator: match[1].includes('|') ? ' | ' : ' ',
+    base: match[2].trim(),
+  };
+}
+
+function buildNickname(name, prefix) {
+  const { separator, base } = parseNickname(name);
+  if (!prefix) return base.slice(0, NICKNAME_MAX_LENGTH).trimEnd();
+  const joined = `[${prefix}]${separator ?? ' '}${base}`;
+  return joined.slice(0, NICKNAME_MAX_LENGTH).trimEnd();
+}
+
+// Puts the rank prefix in front of a member's nickname. Passing a null prefix
+// removes it again (used on demotion out of staff).
+async function applyNicknamePrefix(member, prefix, reason) {
+  if (!member) return { changed: false };
+  if (typeof member.setNickname !== 'function') return { changed: false };
+
+  const guild = member.guild;
+  if (!guild) return { changed: false };
+
+  // Discord does not let bots rename the server owner.
+  if (member.id === guild.ownerId) return { changed: false };
+
+  // A bot can always rename itself, even though it can't outrank its own role.
+  const isSelf = Boolean(client.user && member.id === client.user.id);
+  const botMember = guild.members.me;
+  if (
+    !isSelf &&
+    botMember &&
+    member.roles.highest.position >= botMember.roles.highest.position
+  ) {
+    return { changed: false };
+  }
+
+  const current = member.nickname ?? member.user.username;
+  const { separator, base } = parseNickname(current);
+
+  if (!prefix && separator === null) return { changed: false };
+
+  const desired = prefix ? buildNickname(current, prefix) : base;
+  const target = !prefix && base === member.user.username ? null : desired;
+
+  if (target === member.nickname) return { changed: false };
+
+  try {
+    await member.setNickname(target, reason);
+    return { changed: true, nickname: target };
+  } catch (error) {
+    console.error(`Failed to update the nickname for ${member.user.tag}:`, error);
+    return { changed: false };
+  }
+}
+
+async function syncRankPrefix(member, reason) {
+  const prefix = member.user.bot ? 'BOT' : rankPrefixForMember(member);
+  return applyNicknamePrefix(member, prefix, reason);
+}
+
+async function handleBecomeStaff(interaction) {
+  const guild = interaction.guild;
+  const member = interaction.member;
+
+  if (!member?.roles?.add) {
+    return interaction.reply({
+      content: 'Something went wrong reading your member record. Try again.',
+      ephemeral: true,
+    });
+  }
+
+  const roles = STAFF_APPLY_ROLE_IDS.map((roleId) => guild.roles.cache.get(roleId)).filter(
+    Boolean,
+  );
+
+  if (roles.length !== STAFF_APPLY_ROLE_IDS.length) {
+    return interaction.reply({
+      content: 'The staff roles are missing on this server. An admin needs to check the role IDs.',
+      ephemeral: true,
+    });
+  }
+
+  if (member.roles.cache.hasAll(...STAFF_APPLY_ROLE_IDS)) {
+    return interaction.reply({
+      content: 'You already have the staff roles.',
+      ephemeral: true,
+    });
+  }
+
+  const botMember = guild.members.me;
+  if (roles.some((role) => role.position >= botMember.roles.highest.position)) {
+    return interaction.reply({
+      content: "I can't assign the staff roles — my role is below them.",
+      ephemeral: true,
+    });
+  }
+
+  // Cached roles are the pre-button state, so this is either their existing
+  // higher rank or the bottom of the ladder.
+  const prefix = rankPrefixForMember(member) ?? PROMOTION_LADDER[0].prefix;
+
+  try {
+    await member.roles.add(roles, `Staff button used by ${interaction.user.tag}`);
+  } catch (error) {
+    console.error('Failed to add staff roles:', error);
+    return interaction.reply({
+      content: "I couldn't give you the staff roles. Ping an admin.",
+      ephemeral: true,
+    });
+  }
+
+  await interaction.reply({
+    content: `Welcome to the team! You now have **${roles.map((role) => role.name).join('** and **')}**.`,
+    ephemeral: true,
+  });
+
+  await applyNicknamePrefix(
+    member,
+    prefix,
+    `Staff button used by ${interaction.user.tag}`,
+  );
+
+  const logChannel = await getTextChannel(guild, CHANNELS.staffLogs);
+  if (logChannel) {
+    await logChannel
+      .send({
+        embeds: [
+          {
+            color: 0x57f287,
+            title: 'Staff Button Used',
+            description: `<@${interaction.user.id}> (${interaction.user.tag}) received **${roles
+              .map((role) => role.name)
+              .join('** and **')}**.`,
+            fields: [
+              {
+                name: 'Account created',
+                value: `<t:${Math.floor(interaction.user.createdTimestamp / 1000)}:D>`,
+                inline: true,
+              },
+            ],
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      })
+      .catch((error) => console.error('Failed to log staff button:', error));
+  }
+}
+
+async function handleRoleChange(interaction, action) {
+  const user = interaction.options.getUser('user', true);
+  const role = interaction.options.getRole('role', true);
+  const member =
+    interaction.options.getMember('user') ??
+    (await interaction.guild.members.fetch(user.id).catch(() => null));
+
+  if (!member) {
+    return interaction.reply({ content: 'That user is not in this server.', ephemeral: true });
+  }
+
+  const invoker = interaction.member;
+  const isOwner = interaction.guild.ownerId === invoker.id;
+
+  if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageRoles)) {
+    return interaction.reply({
+      content: 'You need the **Manage Roles** permission to use this command.',
+      ephemeral: true,
+    });
+  }
+
+  // Mirror Discord's hierarchy rules: the bot outranks everyone, so without
+  // these checks a low-ranked staff member could use it to assign roles above
+  // their own position (a privilege escalation).
+  if (!isOwner) {
+    const invokerHighest = invoker.roles.highest.position;
+
+    if (role.position >= invokerHighest) {
+      return interaction.reply({
+        content: `You can't assign **${role.name}** — it's higher than or equal to your highest role.`,
+        ephemeral: true,
+      });
+    }
+
+    if (member.roles.highest.position >= invokerHighest) {
+      return interaction.reply({
+        content: `You can't change roles for **${user.tag}** — their highest role is higher than or equal to yours.`,
+        ephemeral: true,
+      });
+    }
+  }
+
+  const botMember = interaction.guild.members.me;
+
+  if (role.managed) {
+    return interaction.reply({
+      content: `**${role.name}** is managed by an integration and can't be assigned manually.`,
+      ephemeral: true,
+    });
+  }
+
+  if (role.position >= botMember.roles.highest.position) {
+    return interaction.reply({
+      content: `I can't manage **${role.name}** — it's higher than or equal to my highest role. Move my role above it in Server Settings → Roles.`,
+      ephemeral: true,
+    });
+  }
+
+  if (member.roles.highest.position >= botMember.roles.highest.position) {
+    return interaction.reply({
+      content: `I can't change roles for **${user.tag}** — their highest role is above or equal to mine.`,
+      ephemeral: true,
+    });
+  }
+
+  const hasRole = member.roles.cache.has(role.id);
+
+  if (action === 'add' && hasRole) {
+    return interaction.reply({
+      content: `**${user.tag}** already has **${role.name}**.`,
+      ephemeral: true,
+    });
+  }
+
+  if (action === 'remove' && !hasRole) {
+    return interaction.reply({
+      content: `**${user.tag}** doesn't have **${role.name}**.`,
+      ephemeral: true,
+    });
+  }
+
+  try {
+    if (action === 'add') {
+      await member.roles.add(role, `Added by ${interaction.user.tag} via /addrole`);
+    } else {
+      await member.roles.remove(role, `Removed by ${interaction.user.tag} via /removerole`);
+    }
+
+    const verb = action === 'add' ? 'Added' : 'Removed';
+    const preposition = action === 'add' ? 'to' : 'from';
+    await interaction.reply({
+      content: `${verb} **${role.name}** ${preposition} **${user.tag}**.`,
+    });
+  } catch (error) {
+    console.error(`Failed to ${action} role:`, error);
+    await interaction.reply({
+      content: `Couldn't ${action} **${role.name}**. Make sure I have **Manage Roles** and that my role is above it.`,
+      ephemeral: true,
+    });
+  }
+}
+
+function isStaffMember(member) {
+  if (
+    member.permissions.has(PermissionFlagsBits.Administrator) ||
+    member.permissions.has(PermissionFlagsBits.ManageRoles)
+  ) {
+    return true;
+  }
+
+  return member.roles.cache.some((role) =>
+    STAFF_ROLE_KEYWORDS.some((keyword) => role.name.toLowerCase().includes(keyword)),
+  );
+}
+
+function resolveInfractionRole(guild, type) {
+  if (type.roleId) {
+    const role = guild.roles.cache.get(type.roleId);
+    if (role) return role;
+  }
+
+  if (type.roleName) {
+    const normalize = (text) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const wanted = normalize(type.roleName);
+    return (
+      guild.roles.cache.find((role) => normalize(role.name) === wanted) ??
+      guild.roles.cache.find((role) => normalize(role.name).includes(wanted)) ??
+      null
+    );
+  }
+
+  return null;
+}
+
+async function getTextChannel(guild, channelId) {
+  const cached = guild.channels.cache.get(channelId);
+  if (cached?.isTextBased()) return cached;
+
+  const fetched = await guild.channels.fetch(channelId).catch(() => null);
+  return fetched?.isTextBased() ? fetched : null;
+}
+
+async function sendInfractionReceipt(interaction, user, type, reason, isBan) {
+  const embed = {
+    color: 0xe74c3c,
+    title: isBan ? 'User Banned' : 'Infraction Issued',
+    description: [
+      `**User:** <@${user.id}> (${user.tag})`,
+      `**Infraction:** ${type.label}`,
+      `**Reason:** ${reason}`,
+      `**Moderator:** <@${interaction.user.id}>`,
+    ].join('\n'),
+    timestamp: new Date().toISOString(),
+  };
+
+  await interaction.reply({
+    content: `${isBan ? 'Banned' : 'Infraction issued'}: **${type.label}** for **${user.tag}** — posted in <#${CHANNELS.infractions}>`,
+    ephemeral: true,
+  });
+
+  const channel = await getTextChannel(interaction.guild, CHANNELS.infractions);
+  if (!channel) {
+    console.error('Infractions channel not found');
+    return;
+  }
+
+  await channel.send({ embeds: [embed] }).catch((error) => {
+    console.error('Failed to post infraction:', error);
+  });
+}
+
+async function handleInfract(interaction) {
+  const user = interaction.options.getUser('user', true);
+  const typeValue = interaction.options.getString('infraction', true);
+  const reason = interaction.options.getString('reason', true).trim();
+  const type = INFRACTIONS.find((entry) => entry.value === typeValue);
+
+  if (!type) {
+    return interaction.reply({ content: 'Unknown infraction type.', ephemeral: true });
+  }
+
+  if (!isStaffMember(interaction.member)) {
+    return interaction.reply({ content: 'Only staff can use `/infract`.', ephemeral: true });
+  }
+
+  const guild = interaction.guild;
+  const botMember = guild.members.me;
+
+  if (user.id === client.user.id) {
+    return interaction.reply({ content: "I can't infract myself.", ephemeral: true });
+  }
+
+  const member =
+    interaction.options.getMember('user') ??
+    (await guild.members.fetch(user.id).catch(() => null));
+
+  if (member && member.roles.highest.position >= botMember.roles.highest.position) {
+    return interaction.reply({
+      content: `I can't manage **${user.tag}** — their highest role is at or above mine. Move my role above theirs in Server Settings → Roles.`,
+      ephemeral: true,
+    });
+  }
+
+  if (type.kind === 'ban') {
+    try {
+      await guild.members.ban(user.id, {
+        reason: `${type.label} — ${reason} (by ${interaction.user.tag})`,
+      });
+    } catch (error) {
+      console.error(`Failed to ban ${user.tag}:`, error);
+      return interaction.reply({
+        content: `Couldn't ban **${user.tag}**. Make sure I have **Ban Members** and that my role is above theirs.`,
+        ephemeral: true,
+      });
+    }
+
+    return sendInfractionReceipt(interaction, user, type, reason, true);
+  }
+
+  if (!member) {
+    return interaction.reply({
+      content:
+        'That user is not in this server, so I can’t give them a role. Use the **Banned** type to ban someone who has left.',
+      ephemeral: true,
+    });
+  }
+
+  const role = resolveInfractionRole(guild, type);
+
+  if (!role) {
+    return interaction.reply({
+      content: `The role for **${type.label}** was not found. Create it or update \`config.js\`.`,
+      ephemeral: true,
+    });
+  }
+
+  if (role.managed) {
+    return interaction.reply({
+      content: `**${role.name}** is managed by an integration and can't be assigned manually.`,
+      ephemeral: true,
+    });
+  }
+
+  if (role.position >= botMember.roles.highest.position) {
+    return interaction.reply({
+      content: `I can't assign **${role.name}** — it's at or above my highest role. Move my role above it in Server Settings → Roles.`,
+      ephemeral: true,
+    });
+  }
+
+  if (member.roles.cache.has(role.id)) {
+    return interaction.reply({
+      content: `**${user.tag}** already has **${role.name}**.`,
+      ephemeral: true,
+    });
+  }
+
+  try {
+    await member.roles.add(role, `${type.label} — ${reason} (by ${interaction.user.tag})`);
+  } catch (error) {
+    console.error(`Failed to add infraction role to ${user.tag}:`, error);
+    return interaction.reply({
+      content: `Couldn't give **${role.name}** to **${user.tag}**. Check my **Manage Roles** permission and role position.`,
+      ephemeral: true,
+    });
+  }
+
+  return sendInfractionReceipt(interaction, user, type, reason, false);
+}
+
+function hasPromotionAccess(interaction) {
+  if (interaction.guild.ownerId === interaction.user.id) return true;
+  return PROMOTION_MANAGER_ROLE_IDS.some((roleId) =>
+    interaction.member.roles.cache.has(roleId),
+  );
+}
+
+function currentRankIndex(member) {
+  let index = -1;
+  for (let i = 0; i < PROMOTION_LADDER.length; i++) {
+    if (member.roles.cache.has(PROMOTION_LADDER[i].roleId)) index = i;
+  }
+  return index;
+}
+
+async function handleRankChange(interaction, action) {
+  const user = interaction.options.getUser('user', true);
+  const reason = (interaction.options.getString('reason') || 'No reason provided').trim();
+
+  if (!hasPromotionAccess(interaction)) {
+    return interaction.reply({
+      content: 'Only the **Owner**, **Developer**, or **Community Manager** can manage promotions.',
+      ephemeral: true,
+    });
+  }
+
+  if (user.id === interaction.user.id) {
+    return interaction.reply({
+      content: "You can't change your own rank.",
+      ephemeral: true,
+    });
+  }
+
+  if (user.bot) {
+    return interaction.reply({ content: "Bots don't have staff ranks.", ephemeral: true });
+  }
+
+  const guild = interaction.guild;
+
+  if (user.id === guild.ownerId) {
+    return interaction.reply({
+      content: "The server owner can't be promoted or demoted.",
+      ephemeral: true,
+    });
+  }
+
+  const member =
+    interaction.options.getMember('user') ??
+    (await guild.members.fetch(user.id).catch(() => null));
+
+  if (!member) {
+    return interaction.reply({ content: 'That user is not in this server.', ephemeral: true });
+  }
+
+  const invoker = interaction.member;
+  const isOwner = guild.ownerId === interaction.user.id;
+  const botMember = guild.members.me;
+
+  if (member.roles.highest.position >= botMember.roles.highest.position) {
+    return interaction.reply({
+      content: `I can't manage **${user.tag}** — their highest role is above or equal to mine.`,
+      ephemeral: true,
+    });
+  }
+
+  if (!isOwner && member.roles.highest.position >= invoker.roles.highest.position) {
+    return interaction.reply({
+      content: `You can't change ranks for **${user.tag}** — their highest role is above or equal to yours.`,
+      ephemeral: true,
+    });
+  }
+
+  const fromIndex = currentRankIndex(member);
+  let toIndex;
+
+  if (action === 'promote') {
+    if (fromIndex === PROMOTION_LADDER.length - 1) {
+      return interaction.reply({
+        content: `**${user.tag}** is already at the top rank (**${PROMOTION_LADDER[fromIndex].name}**).`,
+        ephemeral: true,
+      });
+    }
+    toIndex = fromIndex + 1;
+  } else if (action === 'demote') {
+    if (fromIndex === -1) {
+      return interaction.reply({
+        content: `**${user.tag}** has no staff rank to remove.`,
+        ephemeral: true,
+      });
+    }
+    toIndex = fromIndex - 1;
+  } else {
+    toIndex = Number(interaction.options.getString('rank', true));
+
+    if (!Number.isInteger(toIndex) || toIndex < 0 || toIndex >= PROMOTION_LADDER.length) {
+      return interaction.reply({ content: 'Unknown rank.', ephemeral: true });
+    }
+
+    if (toIndex === fromIndex) {
+      return interaction.reply({
+        content: `**${user.tag}** is already **${PROMOTION_LADDER[toIndex].name}**.`,
+        ephemeral: true,
+      });
+    }
+  }
+
+  const newRank = toIndex >= 0 ? PROMOTION_LADDER[toIndex] : null;
+  const newRole = newRank ? guild.roles.cache.get(newRank.roleId) : null;
+
+  if (newRank && !newRole) {
+    return interaction.reply({
+      content: `The role for **${newRank.name}** is missing. Update \`config.js\`.`,
+      ephemeral: true,
+    });
+  }
+
+  if (newRole && newRole.position >= botMember.roles.highest.position) {
+    return interaction.reply({
+      content: `I can't assign **${newRole.name}** — it's above my highest role.`,
+      ephemeral: true,
+    });
+  }
+
+  if (newRole && !isOwner && newRole.position >= invoker.roles.highest.position) {
+    return interaction.reply({
+      content: `You can't assign **${newRole.name}** — it's at or above your own highest role.`,
+      ephemeral: true,
+    });
+  }
+
+  const rolesToRemove = PROMOTION_LADDER.filter((_, index) => index !== toIndex)
+    .map((rank) => guild.roles.cache.get(rank.roleId))
+    .filter((role) => role && member.roles.cache.has(role.id));
+
+  const auditReason = `${action} by ${interaction.user.tag}: ${reason}`;
+
+  try {
+    if (newRole) await member.roles.add(newRole, auditReason);
+    if (rolesToRemove.length) await member.roles.remove(rolesToRemove, auditReason);
+  } catch (error) {
+    console.error(`Failed to ${action} ${user.tag}:`, error);
+    return interaction.reply({
+      content: `Couldn't update **${user.tag}**'s rank. Check my **Manage Roles** permission and role position.`,
+      ephemeral: true,
+    });
+  }
+
+  const fromLabel = fromIndex >= 0 ? PROMOTION_LADDER[fromIndex].name : 'No staff rank';
+  const toLabel = newRank ? newRank.name : 'No staff rank';
+
+  const embed = {
+    color: action === 'demote' ? 0xed4245 : action === 'promote' ? 0x57f287 : 0xfee75c,
+    title:
+      action === 'promote'
+        ? 'Staff Promotion'
+        : action === 'demote'
+          ? 'Staff Demotion'
+          : 'Staff Rank Change',
+    description: `<@${user.id}> — **${fromLabel}** → **${toLabel}**`,
+    fields: [
+      { name: 'Reason', value: reason },
+      { name: 'By', value: `<@${interaction.user.id}>`, inline: true },
+    ],
+    timestamp: new Date().toISOString(),
+  };
+
+  await interaction.reply({
+    content: `${user.tag}: **${fromLabel}** → **${toLabel}** — posted in <#${CHANNELS.promotions}>`,
+    ephemeral: true,
+  });
+
+  await applyNicknamePrefix(member, newRank?.prefix ?? null, auditReason);
+
+  const promotionsChannel = await getTextChannel(guild, CHANNELS.promotions);
+  if (promotionsChannel) {
+    await promotionsChannel.send({ embeds: [embed] }).catch((error) => {
+      console.error('Failed to post promotion:', error);
+    });
+  }
+
+  const logChannel = await getTextChannel(guild, CHANNELS.staffLogs);
+  if (logChannel) {
+    await logChannel
+      .send({ embeds: [{ ...embed, title: `${embed.title} — ${toLabel}` }] })
+      .catch((error) => {
+        console.error('Failed to post staff log:', error);
+      });
+  }
+}
+
+async function showRanks(interaction) {
+  const description = PROMOTION_LADDER.map(
+    (rank, index) => `**${index + 1}.** ${rank.name} — \`[${rank.prefix}]\``,
+  ).join('\n');
+
+  return interaction.reply({
+    embeds: [
+      {
+        color: 0x5865f2,
+        title: 'Staff Promotion Ladder',
+        description,
+        footer: { text: 'Use /promote, /demote, or /setrank' },
+      },
+    ],
+    ephemeral: true,
+  });
+}
+
+async function syncAllPrefixes(interaction) {
+  const allowed =
+    hasPromotionAccess(interaction) ||
+    interaction.memberPermissions.has(PermissionFlagsBits.ManageNicknames);
+
+  if (!allowed) {
+    return interaction.reply({
+      content:
+        'Only the **Owner**, **Developer**, **Community Manager**, or someone with **Manage Nicknames** can sync prefixes.',
+      ephemeral: true,
+    });
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const guild = interaction.guild;
+  let members;
+  let fullList = true;
+
+  try {
+    members = await guild.members.fetch();
+  } catch (error) {
+    console.warn(
+      'Could not list every member — falling back to the cache. Enable Server Members Intent for a full sync.',
+      error.message,
+    );
+    fullList = false;
+    members = guild.members.cache;
+  }
+
+  let checked = 0;
+  let changed = 0;
+
+  for (const member of members.values()) {
+    checked += 1;
+    const result = await syncRankPrefix(
+      member,
+      `Rank prefix sync by ${interaction.user.tag}`,
+    );
+    if (result.changed) changed += 1;
+  }
+
+  return interaction.editReply({
+    content: [
+      `Checked **${checked}** member${checked === 1 ? '' : 's'} — updated **${changed}** nickname${
+        changed === 1 ? '' : 's'
+      }.`,
+      fullList
+        ? null
+        : '⚠️ I could only see members I already know. Enable **Server Members Intent** in the Discord Developer Portal for a full sync.',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  });
+}
+
+async function shutdown() {
+  console.log('Shutting down...');
+  await client.destroy();
+  process.exit(0);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+function createClient(withMemberIntent) {
+  const intents = [GatewayIntentBits.Guilds];
+  if (withMemberIntent) intents.push(GatewayIntentBits.GuildMembers);
+  return new Client({ intents });
+}
+
+async function start() {
+  // Try with Server Members so we can see (and rename) every member. If the
+  // intent isn't enabled in the Developer Portal yet, fall back cleanly.
+  client = createClient(true);
+  registerClientHandlers(client);
+
+  try {
+    await client.login(token);
+    return;
+  } catch (error) {
+    if (!/disallowed intents/i.test(String(error?.message || ''))) throw error;
+
+    console.warn(
+      'Server Members intent is not enabled in the Developer Portal — starting without it.\n' +
+        'Enable it at https://discord.com/developers/applications/1581324996112945356/bot ' +
+        'to rename every member at once and to react to manual role changes.',
+    );
+
+    client = createClient(false);
+    registerClientHandlers(client);
+    await client.login(token);
+  }
+}
+
+start().catch((error) => {
+  console.error('Failed to start the bot:', error);
+  process.exit(1);
+});

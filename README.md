@@ -1,0 +1,114 @@
+# Discord Bot
+
+A small starter bot built with [discord.js](https://discord.js.org/), for application ID `1581324996112945356`.
+
+## Commands
+
+- `/ping` — roundtrip and WebSocket latency
+- `/help` — list the commands
+- `/serverinfo` — server name, member count, owner, creation date
+- `/addrole user:@member role:@role` — give a member a role *(requires Manage Roles)*
+- `/removerole user:@member role:@role` — take a role away *(requires Manage Roles)*
+- `/infract user:@member infraction:<type> reason:<why>` — applies the matching infraction role (verbal warning → staff termination). **Banned** and **Staff Termination** ban the user instead. Staff only; every infraction is posted to **#infractions**.
+- `/promote user:@member [reason]` — move a staff member up one rank *(Owner / Developer / Community Manager)*
+- `/demote user:@member [reason]` — move a staff member down one rank *(Owner / Developer / Community Manager)*
+- `/setrank user:@member rank:<rank> [reason]` — set an exact staff rank *(Owner / Developer / Community Manager)*
+- `/ranks` — show the staff promotion ladder and its prefixes
+- `/syncprefixes` — re-apply the rank prefix to every staff member's nickname *(Owner / Developer / Community Manager / Manage Nicknames)*
+
+> Role commands only work for roles **below the bot's highest role**. Keeping the bot's role near the top of the role list avoids surprises.
+
+## Permissions and safety
+
+- `/addrole` and `/removerole` require **Manage Roles** by default.
+- The bot mirrors Discord's role hierarchy, even though the bot itself outranks everyone:
+  - a user can only assign or remove roles **below their own highest role**;
+  - a user can't modify a member whose highest role is **above or equal to theirs**.
+- The server owner bypasses those hierarchy checks.
+- Admins can further restrict who sees the commands in **Server Settings → Integrations → your bot**. Those overrides are separate from the bot's own checks.
+
+## Setup
+
+1. **Get the bot token** — open the [Developer Portal](https://discord.com/developers/applications/1581324996112945356/bot) → *Bot* → *Reset Token* → copy it.
+2. **Paste it into `.env`** (not `.env.example`):
+   ```
+   DISCORD_TOKEN=your-token-here
+   ```
+3. **Install and run**:
+   ```bash
+   npm install
+   npm start
+   ```
+4. Invite the bot (if you haven't already) using the authorization link you generated, then try `/ping` in your server.
+
+### Slash-command registration
+
+Slash commands are registered per server: the bot registers them for every server it's in when it starts, and immediately when it's invited to a new one. `GUILD_ID` is set to your server for instant registration; clear it if you ever want commands registered globally instead.
+
+## Deploying to Wispbyte (free, 24/7)
+
+1. Sign up at [wispbyte.com/client](https://wispbyte.com/client) — Discord or email, no credit card.
+2. Create a **Node.js** server and pick Node 20 or newer.
+3. Upload `discord-bot-deploy.zip` (or deploy from Git).
+4. Add these environment variables in the panel:
+   - `DISCORD_TOKEN` — your bot token
+   - `CLIENT_ID` — `1581324996112945356`
+   - `GUILD_ID` — `1580961576800751699`
+5. Set the install command to `npm ci --omit=dev` and the start command to `npm start`.
+6. Start the server and wait for `Logged in as RLRP | Real Life Roleplay#5342` in the console.
+
+> Stop any local copy of the bot before starting the hosted one — running two copies of the same token makes the bot answer every command twice.
+
+## Promotion system
+
+Ladder, bottom → top:
+
+`Trial Moderator → Junior Moderator → Moderator → Senior Moderator → Head Moderator → Junior Administrator → Administrator → Senior Administrator → Community Manager → Developer → Owner`
+
+- `/promote` adds the next rank and removes the old one; `/demote` goes one step down; `/setrank` jumps to any rank.
+- `/demote` from **Trial Moderator** removes the staff rank entirely.
+- Only **Owner**, **Developer**, and **Community Manager** roles (or the server owner) can use these commands.
+- Promotions/demotions are announced in **#promotions** and logged in **#staff-logs**.
+- The bot's role must stay above the staff ladder (it currently is).
+
+## Rank prefixes
+
+Each staff rank puts a short prefix in front of the member's nickname, e.g. `[SA] Alex`.
+
+| Rank | Prefix |
+| --- | --- |
+| Trial Moderator | `TM` |
+| Junior Moderator | `JM` |
+| Moderator | `M` |
+| Senior Moderator | `SM` |
+| Head Moderator | `HM` |
+| Junior Administrator | `JA` |
+| Administrator | `ADM` |
+| Senior Administrator | `SA` |
+| Community Manager | `CM` |
+| Developer | `DEV` |
+| Owner | `OWN` |
+
+- The prefix is applied automatically by `/promote`, `/demote`, `/setrank`, and the **Become Staff** button.
+- It is also refreshed whenever a staff member runs any command, so hand-edited roles catch up on their next interaction.
+- Demoting out of staff removes the prefix and restores the plain nickname.
+- Bot accounts get `[BOT]` in front of their name.
+- `/syncprefixes` sweeps the whole server at once.
+- Keep a nickname under 32 characters; anything longer is trimmed to fit.
+
+> For a full-server sweep and automatic updates when roles are edited by hand, enable **Server Members Intent** in the [Developer Portal](https://discord.com/developers/applications/1581324996112945356/bot) → *Bot* → *Privileged Gateway Intents*. The bot starts without it, but can only see members it has already met.
+
+## Nicknames
+
+**Change Nickname** is turned off for `@everyone` and every non-admin role, so members can't rename themselves — only the bot (and admins) can set nicknames. This keeps rank prefixes intact.
+
+> Administrator roles (and Discord's server owner) always bypass permission checks, so they can still rename themselves.
+
+## Staff application button
+
+The **#become-staff** channel has a **Become Staff** button. Clicking it adds the **Staff** and **Trial Moderator** roles instantly and logs the click in **#staff-logs**.
+
+## Notes
+
+- Your invite link uses `permissions=8`, which is **Administrator** — the bot gets every permission. You can regenerate the link with only the permissions you need later.
+- Never commit or share `.env`; it contains the bot token. `.gitignore` already excludes it.
