@@ -1,5 +1,7 @@
 require('dotenv').config();
 
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   Client,
   GatewayIntentBits,
@@ -17,6 +19,7 @@ const {
   CHANNELS,
   STAFF_APPLY_ROLE_IDS,
   STAFF_APPLY_BUTTON_ID,
+  SSU,
 } = require('./config');
 
 const token = process.env.DISCORD_TOKEN;
@@ -125,6 +128,24 @@ const commands = [
     .setName('syncprefixes')
     .setDescription('Apply rank prefixes to staff and [BOT] to bots')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageNicknames),
+  new SlashCommandBuilder()
+    .setName('ssu')
+    .setDescription('Start a Server Start-Up vote in #staff-sub-announcement')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addIntegerOption((option) =>
+      option
+        .setName('votes')
+        .setDescription('How many votes are needed to start the server')
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(50),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('note')
+        .setDescription('Optional details shown with the vote (time, game, etc.)')
+        .setMaxLength(300),
+    ),
 ].map((command) => command.toJSON());
 
 let client;
@@ -171,6 +192,12 @@ client.once(Events.ClientReady, async (readyClient) => {
   } catch (error) {
     console.error('Failed to register slash commands:', error);
   }
+
+  try {
+    await resumeSsuTimers();
+  } catch (error) {
+    console.error('Failed to restore SSU vote timers:', error);
+  }
 });
 
 client.on(Events.GuildCreate, async (guild) => {
@@ -185,6 +212,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (interaction.isButton()) {
     if (interaction.customId === STAFF_APPLY_BUTTON_ID) {
       await handleBecomeStaff(interaction);
+      return;
+    }
+    if (interaction.customId === SSU.voteButtonId) {
+      await handleSsuVote(interaction);
+      return;
     }
     return;
   }
@@ -223,6 +255,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             '`/setrank` — set a staff member’s exact rank (Owner/Developer/CM)',
             '`/ranks` — show the staff promotion ladder and its prefixes',
             '`/syncprefixes` — re-apply rank prefixes and BOT tags to nicknames',
+            '`/ssu <votes>` — post a Server Start-Up vote with a button in #staff-sub-announcement (Owner only, closes after 30 min)',
           ].join('\n'),
           ephemeral: true,
         });
@@ -272,6 +305,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       case 'syncprefixes':
         await syncAllPrefixes(interaction);
+        break;
+
+      case 'ssu':
+        await handleSsu(interaction);
         break;
 
       default:
@@ -466,6 +503,335 @@ async function handleBecomeStaff(interaction) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Server Start-Up (/ssu) votes
+// ---------------------------------------------------------------------------
+
+const SSU_STATE_FILE = path.join(__dirname, 'data', 'ssu.json');
+// messageId -> { required, note, voters:Set<string>, started, expired, startedBy, createdAt, expiresAt }
+const ssuVotes = new Map();
+const ssuTimers = new Map();
+
+function loadSsuVotes() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SSU_STATE_FILE, 'utf8'));
+    for (const [messageId, state] of Object.entries(raw)) {
+      const createdAt = state.createdAt || new Date().toISOString();
+      ssuVotes.set(messageId, {
+        required: Math.max(1, Number(state.required) || 1),
+        note: typeof state.note === 'string' ? state.note : '',
+        voters: new Set(Array.isArray(state.voters) ? state.voters : []),
+        started: Boolean(state.started),
+        expired: Boolean(state.expired),
+        startedBy: state.startedBy || null,
+        createdAt,
+        expiresAt:
+          state.expiresAt ||
+          new Date(new Date(createdAt).getTime() + SSU.durationMinutes * 60000).toISOString(),
+      });
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the SSU vote state:', error.message);
+    }
+  }
+}
+
+function saveSsuVotes() {
+  try {
+    fs.mkdirSync(path.dirname(SSU_STATE_FILE), { recursive: true });
+    const plain = {};
+    for (const [messageId, state] of ssuVotes) {
+      plain[messageId] = { ...state, voters: [...state.voters] };
+    }
+    fs.writeFileSync(SSU_STATE_FILE, JSON.stringify(plain, null, 2));
+  } catch (error) {
+    console.warn('Could not save the SSU vote state:', error.message);
+  }
+}
+
+function clearSsuTimer(messageId) {
+  const timer = ssuTimers.get(messageId);
+  if (timer) {
+    clearTimeout(timer);
+    ssuTimers.delete(messageId);
+  }
+}
+
+function scheduleSsuExpiry(messageId, state) {
+  clearSsuTimer(messageId);
+  if (!state || state.started || state.expired) return;
+
+  const delay = Math.max(0, new Date(state.expiresAt).getTime() - Date.now());
+  const timer = setTimeout(() => {
+    expireSsuVote(messageId).catch((error) =>
+      console.warn('Could not expire the SSU vote:', error.message),
+    );
+  }, delay);
+  if (typeof timer.unref === 'function') timer.unref();
+  ssuTimers.set(messageId, timer);
+}
+
+async function expireSsuVote(messageId) {
+  const state = ssuVotes.get(messageId);
+  if (!state || state.started || state.expired) return;
+
+  state.expired = true;
+  clearSsuTimer(messageId);
+  saveSsuVotes();
+
+  if (!client?.isReady()) return;
+
+  const channel = await client.channels.fetch(SSU.channelId).catch(() => null);
+  if (!channel?.isTextBased()) return;
+
+  const message = await channel.messages.fetch(messageId).catch(() => null);
+  if (!message) return;
+
+  await message
+    .edit({
+      content: ssuContent(state),
+      embeds: [ssuEmbed(state)],
+      components: ssuComponents(state),
+    })
+    .catch((error) => console.warn('Could not edit the expired SSU vote:', error.message));
+}
+
+async function resumeSsuTimers() {
+  for (const [messageId, state] of ssuVotes) {
+    if (state.started || state.expired) continue;
+
+    if (new Date(state.expiresAt).getTime() <= Date.now()) {
+      await expireSsuVote(messageId).catch(() => {});
+    } else {
+      scheduleSsuExpiry(messageId, state);
+    }
+  }
+}
+
+function ssuContent(state) {
+  const ping = `<@&${SSU.staffRoleId}>`;
+  const count = state.voters.size;
+
+  if (state.started) {
+    return `${ping} ✅ **Server Start-Up confirmed** — **${count}/${state.required}** votes. The server is starting!`;
+  }
+
+  if (state.expired) {
+    return `⌛ **Server Start-Up vote expired** — only **${count}/${state.required}** votes. No start this time.`;
+  }
+
+  const remaining = Math.max(0, state.required - count);
+  return `${ping} 🟢 **Server Start-Up vote** — we need **${state.required}** vote${
+    state.required === 1 ? '' : 's'
+  } to start the server (**${remaining}** to go).`;
+}
+
+function ssuEmbed(state) {
+  const count = state.voters.size;
+  const remaining = Math.max(0, state.required - count);
+  const filled = Math.min(10, Math.round((count / state.required) * 10));
+  const bar = `${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)}`;
+  const voters = [...state.voters].map((id) => `<@${id}>`);
+  const closesAt = Math.floor(new Date(state.expiresAt).getTime() / 1000);
+
+  let status = `${remaining} more needed`;
+  if (state.started) status = '✅ Goal reached';
+  else if (state.expired) status = '⌛ Expired';
+
+  const fields = [
+    { name: 'Votes', value: `${bar}\n**${count} / ${state.required}**`, inline: true },
+    { name: 'Status', value: status, inline: true },
+    {
+      name: 'Started by',
+      value: state.startedBy ? `<@${state.startedBy}>` : 'Unknown',
+      inline: true,
+    },
+  ];
+
+  if (voters.length) {
+    let list = voters.join(', ');
+    if (list.length > 1000) list = `${list.slice(0, 995)}…`;
+    fields.push({ name: `Voters (${count})`, value: list });
+  }
+
+  const description = [state.note || 'Vote below to get the server started.'];
+
+  if (state.started) {
+    description.push('\n**Goal reached — hop in and start the server!**');
+  } else if (state.expired) {
+    description.push(
+      `\n**Voting closed — the ${SSU.durationMinutes}-minute window ended.**`,
+    );
+  } else {
+    description.push(`⏳ **Voting closes** <t:${closesAt}:R>`);
+  }
+
+  return {
+    color: state.started ? 0x57f287 : state.expired ? 0x99aab5 : 0x5865f2,
+    title: state.started
+      ? '🟢 Server Start-Up — Ready!'
+      : state.expired
+        ? '⌛ Server Start-Up — Expired'
+        : '🟢 Server Start-Up',
+    description: description.join('\n'),
+    fields,
+    footer: {
+      text: state.started
+        ? 'Voting closed'
+        : state.expired
+          ? `Vote closed after ${SSU.durationMinutes} minutes`
+          : 'Click “Vote to start” — click it again to remove your vote',
+    },
+    timestamp: state.createdAt,
+  };
+}
+
+function ssuComponents(state) {
+  const closed = state.started || state.expired;
+  const label = state.started
+    ? 'Server is starting!'
+    : state.expired
+      ? 'Voting closed'
+      : 'Vote to start';
+
+  return [
+    {
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: closed ? 2 : 3,
+          custom_id: SSU.voteButtonId,
+          label,
+          disabled: closed,
+        },
+      ],
+    },
+  ];
+}
+
+async function handleSsu(interaction) {
+  if (!interaction.guild) {
+    return interaction.reply({ content: 'Use this in a server.', ephemeral: true });
+  }
+
+  if (!hasOwnerRank(interaction.member, interaction.guild)) {
+    return interaction.reply({
+      content: 'Only the **Owner** role can start a Server Start-Up vote.',
+      ephemeral: true,
+    });
+  }
+
+  const required = interaction.options.getInteger('votes', true);
+  const note = (interaction.options.getString('note') || '').trim();
+
+  const channel = await getTextChannel(interaction.guild, SSU.channelId);
+  if (!channel) {
+    return interaction.reply({
+      content: `I can't find the start-up channel (<#${SSU.channelId}>). Check the channel ID in \`config.js\`.`,
+      ephemeral: true,
+    });
+  }
+
+  const createdAt = new Date();
+  const state = {
+    required,
+    note,
+    voters: new Set(),
+    started: false,
+    expired: false,
+    startedBy: interaction.user.id,
+    createdAt: createdAt.toISOString(),
+    expiresAt: new Date(createdAt.getTime() + SSU.durationMinutes * 60000).toISOString(),
+  };
+
+  await interaction.deferReply({ ephemeral: true });
+
+  let message;
+  try {
+    message = await channel.send({
+      content: ssuContent(state),
+      embeds: [ssuEmbed(state)],
+      components: ssuComponents(state),
+      allowedMentions: { roles: [SSU.staffRoleId] },
+    });
+  } catch (error) {
+    console.error('Failed to post the SSU vote:', error);
+    return interaction.editReply({
+      content: `I couldn't post in <#${SSU.channelId}>. Check that I can **Send Messages** and **Embed Links** there.`,
+    });
+  }
+
+  ssuVotes.set(message.id, state);
+  saveSsuVotes();
+  scheduleSsuExpiry(message.id, state);
+
+  return interaction.editReply({
+    content: `Start-up vote posted in <#${SSU.channelId}> — **${required}** vote${
+      required === 1 ? '' : 's'
+    } needed within **${SSU.durationMinutes} minutes**.\n${message.url}`,
+  });
+}
+
+async function handleSsuVote(interaction) {
+  const state = ssuVotes.get(interaction.message.id);
+
+  if (!state) {
+    return interaction.reply({
+      content:
+        'This start-up vote is no longer tracked (it was posted before the last restart and never saved). Ask staff to run `/ssu` again.',
+      ephemeral: true,
+    });
+  }
+
+  if (state.started) {
+    return interaction.reply({
+      content: 'Votes are closed — this start-up already reached its goal.',
+      ephemeral: true,
+    });
+  }
+
+  if (state.expired || new Date(state.expiresAt).getTime() <= Date.now()) {
+    await expireSsuVote(interaction.message.id);
+    return interaction.reply({
+      content: `This vote expired after ${SSU.durationMinutes} minutes.`,
+      ephemeral: true,
+    });
+  }
+
+  const hadVote = state.voters.has(interaction.user.id);
+  if (hadVote) {
+    state.voters.delete(interaction.user.id);
+  } else {
+    state.voters.add(interaction.user.id);
+  }
+
+  state.started = state.voters.size >= state.required;
+  if (state.started) clearSsuTimer(interaction.message.id);
+  saveSsuVotes();
+
+  await interaction.update({
+    content: ssuContent(state),
+    embeds: [ssuEmbed(state)],
+    components: ssuComponents(state),
+  });
+
+  const count = state.voters.size;
+  await interaction
+    .followUp({
+      content: hadVote
+        ? 'Your vote was removed.'
+        : state.started
+          ? `Vote counted — **${count}/${state.required}**. The start-up goal is reached!`
+          : `Vote counted — **${count}/${state.required}**.`,
+      ephemeral: true,
+    })
+    .catch(() => {});
+}
+
+loadSsuVotes();
+
 async function handleRoleChange(interaction, action) {
   const user = interaction.options.getUser('user', true);
   const role = interaction.options.getRole('role', true);
@@ -566,6 +932,13 @@ async function handleRoleChange(interaction, action) {
       ephemeral: true,
     });
   }
+}
+
+// /ssu is limited to the Owner role (and the actual server owner).
+function hasOwnerRank(member, guild) {
+  if (!member) return false;
+  if (guild && guild.ownerId === member.id) return true;
+  return Boolean(member.roles?.cache?.has(SSU.ownerRoleId));
 }
 
 function isStaffMember(member) {

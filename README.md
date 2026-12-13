@@ -15,6 +15,7 @@ A small starter bot built with [discord.js](https://discord.js.org/), for applic
 - `/setrank user:@member rank:<rank> [reason]` — set an exact staff rank *(Owner / Developer / Community Manager)*
 - `/ranks` — show the staff promotion ladder and its prefixes
 - `/syncprefixes` — re-apply the rank prefix to every staff member's nickname *(Owner / Developer / Community Manager / Manage Nicknames)*
+- `/ssu votes:<number> [note]` — post a **Server Start-Up** vote in **#staff-sub-announcement**: pings the **Staff** role and adds a **Vote to start** button. Clicking again removes your vote; once the vote goal is reached the button closes and the message turns green. Votes expire after **30 minutes** and the button closes automatically. *(Owner role only)*
 
 > Role commands only work for roles **below the bot's highest role**. Keeping the bot's role near the top of the role list avoids surprises.
 

@@ -62,6 +62,15 @@ const CHANNELS = {
 const STAFF_APPLY_ROLE_IDS = ['1580962274250592330', '1581205979050283038'];
 const STAFF_APPLY_BUTTON_ID = 'become_staff_apply';
 
+// Server Start-Up votes (/ssu).
+const SSU = {
+  channelId: '1581190046437081162', // 📣・staff-sub-announcement
+  staffRoleId: '1581205979050283038', // Staff
+  ownerRoleId: '1580963848339460136', // Owner
+  voteButtonId: 'ssu_vote',
+  durationMinutes: 30,
+};
+
 module.exports = {
   INFRACTIONS,
   STAFF_ROLE_KEYWORDS,
@@ -70,4 +79,5 @@ module.exports = {
   CHANNELS,
   STAFF_APPLY_ROLE_IDS,
   STAFF_APPLY_BUTTON_ID,
+  SSU,
 };
