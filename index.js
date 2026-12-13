@@ -201,20 +201,31 @@ const PRESENCE_ROTATION = [
 let presenceTimer = null;
 
 function startPresence(user) {
-  let index = 0;
+  // Start at a different status depending on the time, so frequent restarts
+  // don't always show the same activity.
+  let index = Math.floor(Date.now() / 20000) % PRESENCE_ROTATION.length;
 
   const apply = () => {
     const status = PRESENCE_ROTATION[index % PRESENCE_ROTATION.length];
-    Promise.resolve(
-      user.setPresence({ status: 'online', activities: [{ type: status.type, name: status.name }] }),
-    ).catch(() => {});
     index += 1;
+
+    try {
+      Promise.resolve(
+        user.setPresence({
+          status: 'online',
+          activities: [{ type: status.type, name: status.name }],
+        }),
+      )
+        .then(() => console.log(`[presence] ${status.name}`))
+        .catch((error) => console.error('[presence] Discord rejected the update:', error.message));
+    } catch (error) {
+      console.error('[presence] failed:', error);
+    }
   };
 
   apply();
   if (presenceTimer) clearInterval(presenceTimer);
-  presenceTimer = setInterval(apply, 45000);
-  presenceTimer.unref?.();
+  presenceTimer = setInterval(apply, 20000);
 }
 
 function registerClientHandlers(client) {
