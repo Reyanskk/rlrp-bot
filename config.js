@@ -90,9 +90,23 @@ const TICKETS = {
   ],
 };
 
+// Staff shifts.
+const SHIFTS = {
+  onShiftRoleId: '1581700049631449389', // 🟢 On Shift
+  onBreakRoleId: '1581700051627938044', // 🟡 On Break
+  logChannelId: '1581700054232735906', // 🕐・shift-logs
+  managerRoleIds: [
+    '1580963848339460136', // Owner
+    '1580980326157783171', // Developer
+    '1580963748469018714', // Community Manager
+    '1580963479077003305', // Head Moderator
+  ],
+};
+
 // Server Start-Up votes (/ssu).
 const SSU = {
   channelId: '1581190046437081162', // 📣・staff-sub-announcement
+  announceChannelId: '1581699873588387901', // 🎉・ssu-hosted
   staffRoleId: '1581205979050283038', // Staff
   ownerRoleId: '1580963848339460136', // Owner
   voteButtonId: 'ssu_vote',
@@ -111,4 +125,5 @@ module.exports = {
   PREFIX,
   AUTO_REPLIES,
   TICKETS,
+  SHIFTS,
 };

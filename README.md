@@ -171,6 +171,24 @@ Details:
 - `/ticketpanel` re-posts the panel (claim roles only).
 - Staff can talk in the panel channel; @everyone is read-only there.
 
+## Staff shifts
+
+Trident-style shift tracking with the **🟢 On Shift** and **🟡 On Break** roles.
+
+| Command | What it does |
+| --- | --- |
+| `/shift manage` | private panel with **Start shift**, **Break / End break**, **End shift** |
+| `/shift active` | who is on shift right now, their timer, and break state |
+| `/shift leaderboard` | top 10 staff by total shift time (all time) |
+| `/shift stats [user]` | total time, finished shifts, current status |
+| `/shift admin user action:<start/break/end>` | manage somebody else's shift (Owner / Developer / Community Manager / Head Moderator) |
+
+- Clocking in adds **🟢 On Shift**; going on break swaps it for **🟡 On Break**; clocking out removes both.
+- Break time is subtracted from the shift total.
+- Every start, break on/off, and end is logged to **🕐・shift-logs** with the duration.
+- Active shifts and history are saved to `data/shifts.json`, so restarts keep timers running.
+- `/serverstats` shows open tickets and AFK; shift totals appear in `/shift stats`.
+
 ## Notes
 
 - Your invite link uses `permissions=8`, which is **Administrator** — the bot gets every permission. You can regenerate the link with only the permissions you need later.

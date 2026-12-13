@@ -32,6 +32,7 @@ const {
   PREFIX,
   AUTO_REPLIES,
   TICKETS,
+  SHIFTS,
 } = require('./config');
 const { version: BOT_VERSION } = require('./package.json');
 
@@ -169,6 +170,45 @@ const commands = [
   new SlashCommandBuilder()
     .setName('serverstats')
     .setDescription('Show member, staff, ticket, and AFK counts'),
+  new SlashCommandBuilder()
+    .setName('shift')
+    .setDescription('Staff shift clock-in, breaks, and leaderboard')
+    .addSubcommand((sub) =>
+      sub.setName('manage').setDescription('Clock in, take a break, or clock out'),
+    )
+    .addSubcommand((sub) =>
+      sub.setName('active').setDescription('See who is on shift right now'),
+    )
+    .addSubcommand((sub) =>
+      sub.setName('leaderboard').setDescription('Top staff by total shift time'),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('stats')
+        .setDescription('Total shift time for you or another member')
+        .addUserOption((option) =>
+          option.setName('user').setDescription('The member to check (defaults to you)'),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('admin')
+        .setDescription('Start, break, or end another member’s shift')
+        .addUserOption((option) =>
+          option.setName('user').setDescription('The member').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('action')
+            .setDescription('What to do')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Start shift', value: 'start' },
+              { name: 'Break on/off', value: 'break' },
+              { name: 'End shift', value: 'end' },
+            ),
+        ),
+    ),
 ].map((command) => command.toJSON());
 
 let client;
@@ -311,6 +351,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .catch(() => {});
       return;
     }
+    if (interaction.customId.startsWith('shift_')) {
+      await handleShiftButton(interaction);
+      return;
+    }
     return;
   }
 
@@ -358,6 +402,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
             '`/ssu <votes>` — post a Server Start-Up vote with a button in #staff-sub-announcement (Owner only, closes after 30 min)',
             '`/ticketpanel` — post the Create Ticket panel (Manage Channels)',
             '`/serverstats` — member, staff, ticket, and AFK counts',
+            '`/shift manage` — clock in, take a break, or clock out',
+            '`/shift active` / `leaderboard` / `stats` — shift tracking',
             '`/version` — show the bot version, commit, and uptime',
           ].join('\n'),
           ephemeral: true,
@@ -424,6 +470,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       case 'serverstats':
         await showServerStats(interaction);
+        break;
+
+      case 'shift':
+        await handleShiftCommand(interaction);
         break;
 
       default:
@@ -842,19 +892,34 @@ function ssuComponents(state) {
 // Fires once, when the last needed vote lands: pings every voter and the Staff
 // role with a "Join Up!" call to action.
 async function announceSsuStarted(interaction, state) {
-  const channel = interaction.channel;
-  if (!channel?.isTextBased()) return;
-
   const voters = [...state.voters];
   const header = `<@&${SSU.staffRoleId}> ✅ **${voters.length}/${state.required} votes reached — the server start-up is a GO!** **Join Up!**`;
   const mentionList = voters.map((id) => `<@${id}>`).join(' ');
   const withMentions = `${header}\n${mentionList}`;
+  const voteContent = mentionList && withMentions.length <= 1900 ? withMentions : header;
 
-  await channel.send({
-    content: mentionList && withMentions.length <= 1900 ? withMentions : header,
-    allowedMentions: { users: voters, roles: [SSU.staffRoleId] },
-    reply: { messageReference: interaction.message.id, failIfNotExists: false },
-  });
+  const voteChannel = interaction.channel;
+  if (voteChannel?.isTextBased()) {
+    await voteChannel.send({
+      content: voteContent,
+      allowedMentions: { users: voters, roles: [SSU.staffRoleId] },
+      reply: { messageReference: interaction.message.id, failIfNotExists: false },
+    });
+  }
+
+  // Dedicated announcement channel: "SSU is being hosted — Join Up!" + voters.
+  const announceChannel = await getTextChannel(interaction.guild, SSU.announceChannelId);
+  if (announceChannel) {
+    const hostedHeader = `🚀 **SSU is being hosted — Join Up!** (${voters.length}/${state.required} votes)`;
+    const hostedContent = `${hostedHeader}\n${mentionList}`;
+
+    await announceChannel
+      .send({
+        content: mentionList && hostedContent.length <= 1900 ? hostedContent : hostedHeader,
+        allowedMentions: { users: voters, roles: [] },
+      })
+      .catch((error) => console.warn('Could not post the SSU hosted announcement:', error.message));
+  }
 }
 
 async function handleSsu(interaction) {
@@ -1702,6 +1767,428 @@ async function showVersion(interaction) {
     ephemeral: true,
   });
 }
+
+// ---------------------------------------------------------------------------
+// Staff shifts: clock in, break, clock out (Trident-style).
+// ---------------------------------------------------------------------------
+
+const SHIFT_STATE_FILE = path.join(__dirname, 'data', 'shifts.json');
+const shiftState = { active: {}, history: [] };
+
+function loadShifts() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SHIFT_STATE_FILE, 'utf8'));
+    shiftState.active = raw.active && typeof raw.active === 'object' ? raw.active : {};
+    shiftState.history = Array.isArray(raw.history) ? raw.history : [];
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the shift state:', error.message);
+    }
+  }
+}
+
+function saveShifts() {
+  try {
+    fs.mkdirSync(path.dirname(SHIFT_STATE_FILE), { recursive: true });
+    if (shiftState.history.length > 5000) {
+      shiftState.history = shiftState.history.slice(-5000);
+    }
+    fs.writeFileSync(SHIFT_STATE_FILE, JSON.stringify(shiftState, null, 2));
+  } catch (error) {
+    console.warn('Could not save the shift state:', error.message);
+  }
+}
+
+function shiftKey(guildId, userId) {
+  return `${guildId}:${userId}`;
+}
+
+function activeShift(guildId, userId) {
+  return shiftState.active[shiftKey(guildId, userId)] || null;
+}
+
+// Shift length minus break time (an open break counts up to "now").
+function activeShiftMs(record, now = Date.now()) {
+  const breakMs = record.breakMs + (record.breakStartedAt ? now - record.breakStartedAt : 0);
+  return Math.max(0, now - record.startAt - breakMs);
+}
+
+function formatShiftTime(ms) {
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) return 'less than a minute';
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours < 1) return `${minutes}m`;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
+function canManageShifts(member, guild) {
+  if (!member) return false;
+  if (guild && guild.ownerId === member.id) return true;
+  return SHIFTS.managerRoleIds.some((roleId) => member.roles.cache.has(roleId));
+}
+
+async function setShiftRoles(guild, member, mode) {
+  const onShift = guild.roles.cache.get(SHIFTS.onShiftRoleId);
+  const onBreak = guild.roles.cache.get(SHIFTS.onBreakRoleId);
+  const reason = `${mode} — ${member.user.tag}`;
+
+  try {
+    if (mode === 'end') {
+      const remove = [onShift, onBreak].filter(
+        (role) => role && member.roles.cache.has(role.id),
+      );
+      if (remove.length) await member.roles.remove(remove, `Shift end — ${member.user.tag}`);
+      return;
+    }
+
+    if (mode === 'break') {
+      if (onShift && member.roles.cache.has(onShift.id)) await member.roles.remove(onShift, reason);
+      if (onBreak) await member.roles.add(onBreak, reason);
+      return;
+    }
+
+    if (onBreak && member.roles.cache.has(onBreak.id)) await member.roles.remove(onBreak, reason);
+    if (onShift) await member.roles.add(onShift, reason);
+  } catch (error) {
+    console.warn('Could not update shift roles:', error.message);
+  }
+}
+
+async function logShift(guild, { action, member, actor, duration }) {
+  const channel = await getTextChannel(guild, SHIFTS.logChannelId);
+  if (!channel) return;
+
+  const color = /ended|Ended/.test(action)
+    ? 0xed4245
+    : /break/i.test(action)
+      ? 0xfee75c
+      : 0x57f287;
+
+  await channel
+    .send({
+      embeds: [
+        {
+          color,
+          title: action,
+          description: [
+            `**Member:** <@${member.id}> (${member.user.tag})`,
+            duration != null ? `**Shift time:** ${formatShiftTime(duration)}` : null,
+            `**By:** <@${actor.id}>`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    })
+    .catch((error) => console.warn('Could not log the shift:', error.message));
+}
+
+async function startShift(guild, member, actor) {
+  const key = shiftKey(guild.id, member.id);
+  if (shiftState.active[key]) {
+    return { ok: false, message: `<@${member.id}> is already on shift.` };
+  }
+
+  shiftState.active[key] = {
+    startAt: Date.now(),
+    breakStartedAt: null,
+    breakMs: 0,
+    by: actor.id,
+  };
+  saveShifts();
+
+  await setShiftRoles(guild, member, 'start');
+  await logShift(guild, { action: 'Shift started', member, actor });
+  return { ok: true, action: 'shift started' };
+}
+
+async function toggleShiftBreak(guild, member, actor) {
+  const key = shiftKey(guild.id, member.id);
+  const record = shiftState.active[key];
+  if (!record) {
+    return { ok: false, message: `<@${member.id}> is not on shift.` };
+  }
+
+  if (record.breakStartedAt) {
+    record.breakMs += Date.now() - record.breakStartedAt;
+    record.breakStartedAt = null;
+    saveShifts();
+    await setShiftRoles(guild, member, 'resume');
+    await logShift(guild, { action: 'Break ended', member, actor });
+    return { ok: true, action: 'break ended' };
+  }
+
+  record.breakStartedAt = Date.now();
+  saveShifts();
+  await setShiftRoles(guild, member, 'break');
+  await logShift(guild, { action: 'Break started', member, actor });
+  return { ok: true, action: 'break started' };
+}
+
+async function endShift(guild, member, actor) {
+  const key = shiftKey(guild.id, member.id);
+  const record = shiftState.active[key];
+  if (!record) {
+    return { ok: false, message: `<@${member.id}> is not on shift.` };
+  }
+
+  const now = Date.now();
+  const duration = activeShiftMs(record, now);
+  const breakMs = record.breakMs + (record.breakStartedAt ? now - record.breakStartedAt : 0);
+
+  shiftState.history.push({
+    guildId: guild.id,
+    userId: member.id,
+    startAt: record.startAt,
+    endAt: now,
+    breakMs,
+    by: record.by,
+  });
+  delete shiftState.active[key];
+  saveShifts();
+
+  await setShiftRoles(guild, member, 'end');
+  await logShift(guild, { action: 'Shift ended', member, actor, duration });
+  return { ok: true, action: 'shift ended', duration };
+}
+
+async function takeShiftAction(guild, member, actor, action) {
+  if (action === 'start') return startShift(guild, member, actor);
+  if (action === 'break') return toggleShiftBreak(guild, member, actor);
+  return endShift(guild, member, actor);
+}
+
+function shiftTotals(guildId) {
+  const totals = new Map();
+  const add = (userId, ms) => totals.set(userId, (totals.get(userId) || 0) + ms);
+
+  for (const entry of shiftState.history) {
+    if (entry.guildId !== guildId) continue;
+    add(entry.userId, Math.max(0, entry.endAt - entry.startAt - (entry.breakMs || 0)));
+  }
+
+  const prefix = `${guildId}:`;
+  for (const [key, record] of Object.entries(shiftState.active)) {
+    if (!key.startsWith(prefix)) continue;
+    add(key.slice(prefix.length), activeShiftMs(record));
+  }
+
+  return totals;
+}
+
+function shiftPanelPayload(guildId, userId) {
+  const record = activeShift(guildId, userId);
+  const onBreak = Boolean(record?.breakStartedAt);
+
+  const status = !record
+    ? '⚪ **Off shift** — press **Start shift** when you begin moderating.'
+    : onBreak
+      ? `🟡 **On break** — ${formatShiftTime(activeShiftMs(record))} on shift.`
+      : `🟢 **On shift** — ${formatShiftTime(activeShiftMs(record))}.`;
+
+  return {
+    embeds: [
+      {
+        color: !record ? 0x95a5a6 : onBreak ? 0xfee75c : 0x57f287,
+        title: '🕐 Staff Shift',
+        description: status,
+        footer: { text: 'Breaks pause your timer • RLRP' },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 2,
+            style: 3,
+            custom_id: 'shift_start',
+            label: 'Start shift',
+            emoji: { name: '▶️' },
+            disabled: Boolean(record),
+          },
+          {
+            type: 2,
+            style: onBreak ? 1 : 2,
+            custom_id: 'shift_break',
+            label: onBreak ? 'End break' : 'Break',
+            emoji: { name: '☕' },
+            disabled: !record,
+          },
+          {
+            type: 2,
+            style: 4,
+            custom_id: 'shift_end',
+            label: 'End shift',
+            emoji: { name: '⏹️' },
+            disabled: !record,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+async function handleShiftCommand(interaction) {
+  const guild = interaction.guild;
+  const sub = interaction.options.getSubcommand();
+
+  if (sub === 'manage') {
+    if (!isStaffMember(interaction.member)) {
+      return interaction.reply({ content: 'Only staff can use shifts.', ephemeral: true });
+    }
+
+    return interaction.reply({
+      ...shiftPanelPayload(guild.id, interaction.user.id),
+      ephemeral: true,
+    });
+  }
+
+  if (sub === 'active') {
+    const prefix = `${guild.id}:`;
+    const rows = Object.entries(shiftState.active)
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, record]) => ({ userId: key.slice(prefix.length), record }))
+      .sort((a, b) => a.record.startAt - b.record.startAt);
+
+    if (!rows.length) {
+      return interaction.reply({ content: 'Nobody is on shift right now.', ephemeral: true });
+    }
+
+    return interaction.reply({
+      embeds: [
+        {
+          color: 0x57f287,
+          title: `🕐 On shift (${rows.length})`,
+          description: rows
+            .map(({ userId, record }) => {
+              const state = record.breakStartedAt ? '🟡 on break' : '🟢 on shift';
+              return `${state} — <@${userId}> — ${formatShiftTime(activeShiftMs(record))}`;
+            })
+            .join('\n'),
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    });
+  }
+
+  if (sub === 'leaderboard') {
+    const totals = shiftTotals(guild.id);
+    if (!totals.size) {
+      return interaction.reply({ content: 'No shifts recorded yet.', ephemeral: true });
+    }
+
+    const top = [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+
+    return interaction.reply({
+      embeds: [
+        {
+          color: 0xf1c40f,
+          title: '🏆 Shift Leaderboard',
+          description: top
+            .map(
+              ([userId, total], index) =>
+                `**${index + 1}.** <@${userId}> — **${formatShiftTime(total)}**`,
+            )
+            .join('\n'),
+          footer: { text: 'All-time total • active shifts included' },
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    });
+  }
+
+  if (sub === 'stats') {
+    const user = interaction.options.getUser('user') ?? interaction.user;
+    const total = shiftTotals(guild.id).get(user.id) ?? 0;
+    const finished = shiftState.history.filter(
+      (entry) => entry.guildId === guild.id && entry.userId === user.id,
+    ).length;
+    const active = activeShift(guild.id, user.id);
+
+    return interaction.reply({
+      embeds: [
+        {
+          color: 0x5865f2,
+          title: `🕐 Shift stats — ${user.tag}`,
+          fields: [
+            { name: 'Total time', value: formatShiftTime(total), inline: true },
+            { name: 'Shifts finished', value: String(finished), inline: true },
+            {
+              name: 'Status',
+              value: active
+                ? active.breakStartedAt
+                  ? '🟡 On break'
+                  : '🟢 On shift'
+                : '⚪ Off shift',
+              inline: true,
+            },
+          ],
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    });
+  }
+
+  if (sub === 'admin') {
+    if (!canManageShifts(interaction.member, guild)) {
+      return interaction.reply({
+        content:
+          'Only **Owner**, **Developer**, **Community Manager**, or **Head Moderator** can manage shifts.',
+        ephemeral: true,
+      });
+    }
+
+    const user = interaction.options.getUser('user', true);
+    const action = interaction.options.getString('action', true);
+    const member = await guild.members.fetch(user.id).catch(() => null);
+
+    if (!member) {
+      return interaction.reply({ content: 'That user is not in this server.', ephemeral: true });
+    }
+
+    const result = await takeShiftAction(guild, member, interaction.member, action);
+    if (!result.ok) return interaction.reply({ content: result.message, ephemeral: true });
+
+    return interaction.reply({
+      content: `✅ **${user.tag}** — ${result.action}.${
+        result.duration != null ? ` Shift time: **${formatShiftTime(result.duration)}**.` : ''
+      }`,
+      ephemeral: true,
+    });
+  }
+}
+
+async function handleShiftButton(interaction) {
+  if (!interaction.guild) return;
+
+  if (!isStaffMember(interaction.member)) {
+    return interaction.reply({ content: 'Only staff can use shifts.', ephemeral: true });
+  }
+
+  const action = interaction.customId.replace('shift_', '');
+  const member = await interaction.guild.members
+    .fetch({ user: interaction.user.id, force: true })
+    .catch(() => interaction.member);
+
+  const result = await takeShiftAction(interaction.guild, member, { id: interaction.user.id }, action);
+
+  if (!result.ok) {
+    return interaction.reply({ content: result.message, ephemeral: true });
+  }
+
+  await interaction
+    .update(shiftPanelPayload(interaction.guild.id, interaction.user.id))
+    .catch(() => {});
+  await interaction
+    .followUp({ content: `✅ ${result.action}.`, ephemeral: true })
+    .catch(() => {});
+}
+
+loadShifts();
 
 // ---------------------------------------------------------------------------
 // Support tickets: panel button -> private channel -> claim -> transcript.
