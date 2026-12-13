@@ -76,6 +76,20 @@ const CHANNELS = {
 const STAFF_APPLY_ROLE_IDS = ['1580962274250592330', '1581205979050283038'];
 const STAFF_APPLY_BUTTON_ID = 'become_staff_apply';
 
+// Support tickets.
+const TICKETS = {
+  categoryId: '1581601919628091392', // 🎫・Tickets
+  panelChannelId: '1581694886476914853', // 🎫・create-a-ticket
+  staffRoleId: '1581205979050283038', // Staff
+  // Only these ranks can claim a ticket.
+  claimRoleIds: [
+    '1580963848339460136', // Owner
+    '1580980326157783171', // Developer
+    '1580963748469018714', // Community Manager
+    '1580963479077003305', // Head Moderator
+  ],
+};
+
 // Server Start-Up votes (/ssu).
 const SSU = {
   channelId: '1581190046437081162', // 📣・staff-sub-announcement
@@ -96,4 +110,5 @@ module.exports = {
   SSU,
   PREFIX,
   AUTO_REPLIES,
+  TICKETS,
 };

@@ -19,6 +19,9 @@ A small starter bot built with [discord.js](https://discord.js.org/), for applic
 
 - `/version` — show the bot version, build commit, discord.js/Node versions, and uptime
 
+- `/ticketpanel` — post the **Create Ticket** panel (Owner / Developer / Community Manager / Head Moderator)
+- `/serverstats` — member, human/bot, staff, open ticket, and AFK counts
+
 ### Text moderation commands
 
 Prefix: **`rl!`**. These need the **Message Content Intent** enabled in the Developer Portal.
@@ -150,6 +153,22 @@ Limited to one reply per channel every 10 seconds. Edit the trigger or the text 
   > 😴 @you has been AFK for **42 min** — eating dinner.
 - Your next message clears it and the bot replies with how long you were gone
 - AFK state is saved to `data/afk.json`, so restarts don't wipe it
+
+## Support tickets
+
+The panel is in **#🎫・create-a-ticket** (under the **🎫・Tickets** category).
+
+1. A member clicks **Create Ticket** and fills in the reason modal.
+2. The bot creates a private channel `ticket-0001-username` under the category — visible only to the member, **Staff**, and the bot.
+3. **Claim** is limited to **Owner**, **Developer**, **Community Manager**, and **Head Moderator**; the claimer is added to the channel and shown on the ticket embed.
+4. **Close** (staff or the ticket owner) asks for confirmation, saves a `.txt` transcript to **#staff-logs**, then deletes the channel after 4 seconds.
+
+Details:
+
+- One open ticket per member — clicking again points them at their existing channel.
+- Ticket numbers and open tickets are saved to `data/tickets.json`, so restarts keep the count.
+- `/ticketpanel` re-posts the panel (claim roles only).
+- Staff can talk in the panel channel; @everyone is read-only there.
 
 ## Notes
 

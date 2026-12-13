@@ -11,6 +11,13 @@ const {
   SlashCommandBuilder,
   PermissionFlagsBits,
   ActivityType,
+  ChannelType,
+  OverwriteType,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  ActionRowBuilder,
+  AttachmentBuilder,
   version: discordJsVersion,
 } = require('discord.js');
 const {
@@ -24,6 +31,7 @@ const {
   SSU,
   PREFIX,
   AUTO_REPLIES,
+  TICKETS,
 } = require('./config');
 const { version: BOT_VERSION } = require('./package.json');
 
@@ -154,6 +162,13 @@ const commands = [
   new SlashCommandBuilder()
     .setName('version')
     .setDescription('Show the bot version, build commit, and uptime'),
+  new SlashCommandBuilder()
+    .setName('ticketpanel')
+    .setDescription('Post the Create Ticket panel in this channel or #create-a-ticket')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder()
+    .setName('serverstats')
+    .setDescription('Show member, staff, ticket, and AFK counts'),
 ].map((command) => command.toJSON());
 
 let client;
@@ -268,6 +283,35 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await handleSsuVote(interaction);
       return;
     }
+    if (interaction.customId === 'ticket_create') {
+      await handleTicketCreate(interaction);
+      return;
+    }
+    if (interaction.customId === 'ticket_claim') {
+      await handleTicketClaim(interaction);
+      return;
+    }
+    if (interaction.customId === 'ticket_close') {
+      await handleTicketClose(interaction);
+      return;
+    }
+    if (interaction.customId === 'ticket_close_confirm') {
+      await handleTicketCloseConfirm(interaction);
+      return;
+    }
+    if (interaction.customId === 'ticket_close_cancel') {
+      await interaction
+        .update({ content: 'Close cancelled.', embeds: [], components: [] })
+        .catch(() => {});
+      return;
+    }
+    return;
+  }
+
+  if (interaction.isModalSubmit()) {
+    if (interaction.customId === 'ticket_modal') {
+      await handleTicketModal(interaction);
+    }
     return;
   }
 
@@ -306,6 +350,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
             '`/ranks` — show the staff promotion ladder and its prefixes',
             '`/syncprefixes` — re-apply rank prefixes and BOT tags to nicknames',
             '`/ssu <votes>` — post a Server Start-Up vote with a button in #staff-sub-announcement (Owner only, closes after 30 min)',
+            '`/ticketpanel` — post the Create Ticket panel (Manage Channels)',
+            '`/serverstats` — member, staff, ticket, and AFK counts',
             '`/version` — show the bot version, commit, and uptime',
           ].join('\n'),
           ephemeral: true,
@@ -364,6 +410,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       case 'version':
         await showVersion(interaction);
+        break;
+
+      case 'ticketpanel':
+        await postTicketPanel(interaction);
+        break;
+
+      case 'serverstats':
+        await showServerStats(interaction);
         break;
 
       default:
@@ -1642,6 +1696,482 @@ async function showVersion(interaction) {
     ephemeral: true,
   });
 }
+
+// ---------------------------------------------------------------------------
+// Support tickets: panel button -> private channel -> claim -> transcript.
+// ---------------------------------------------------------------------------
+
+const TICKET_STATE_FILE = path.join(__dirname, 'data', 'tickets.json');
+const ticketState = { counter: 0, open: {} };
+
+function loadTicketState() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(TICKET_STATE_FILE, 'utf8'));
+    ticketState.counter = Number(raw.counter) || 0;
+    ticketState.open = raw.open && typeof raw.open === 'object' ? raw.open : {};
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the ticket state:', error.message);
+    }
+  }
+}
+
+function saveTicketState() {
+  try {
+    fs.mkdirSync(path.dirname(TICKET_STATE_FILE), { recursive: true });
+    fs.writeFileSync(TICKET_STATE_FILE, JSON.stringify(ticketState, null, 2));
+  } catch (error) {
+    console.warn('Could not save the ticket state:', error.message);
+  }
+}
+
+function ticketNumberLabel(number) {
+  return `#${String(number).padStart(4, '0')}`;
+}
+
+function findOpenTicket(guildId, userId) {
+  for (const [channelId, ticket] of Object.entries(ticketState.open)) {
+    if (ticket.guildId === guildId && ticket.userId === userId) {
+      return { channelId, ticket };
+    }
+  }
+  return null;
+}
+
+function canClaimTickets(member, guild) {
+  if (!member) return false;
+  if (guild && guild.ownerId === member.id) return true;
+  return TICKETS.claimRoleIds.some((roleId) => member.roles.cache.has(roleId));
+}
+
+function ticketPanelPayload() {
+  return {
+    embeds: [
+      {
+        color: 0x5865f2,
+        title: '🎫 Support Tickets',
+        description: [
+          'Need help with something? Open a private ticket and the staff team will answer as soon as they can.',
+          '',
+          '**Before opening a ticket**',
+          '• Check the support channel first — your question may already be answered.',
+          '• One ticket at a time.',
+          '• Include names, links, or screenshots in your reason when they help.',
+        ].join('\n'),
+        footer: { text: 'RLRP Support' },
+      },
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 2,
+            style: 1,
+            custom_id: 'ticket_create',
+            label: 'Create Ticket',
+            emoji: { name: '🎫' },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function ticketWelcomeMessage(ticket) {
+  return {
+    content: `<@${ticket.userId}>`,
+    embeds: [
+      {
+        color: 0x5865f2,
+        title: `🎫 Ticket ${ticketNumberLabel(ticket.number)}`,
+        description: `**Opened by:** <@${ticket.userId}>\n**Reason:**\n${ticket.reason || 'No reason given.'}`,
+        fields: ticket.claimedBy
+          ? [{ name: 'Claimed by', value: `<@${ticket.claimedBy}>`, inline: true }]
+          : [],
+        footer: { text: 'RLRP Support — a staff member will be with you shortly' },
+        timestamp: ticket.createdAt,
+      },
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 2,
+            style: 2,
+            custom_id: 'ticket_claim',
+            label: ticket.claimedBy ? 'Claimed' : 'Claim',
+            emoji: { name: '🙋' },
+            disabled: Boolean(ticket.claimedBy),
+          },
+          {
+            type: 2,
+            style: 4,
+            custom_id: 'ticket_close',
+            label: 'Close',
+            emoji: { name: '🔒' },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+async function postTicketPanel(interaction) {
+  if (!canClaimTickets(interaction.member, interaction.guild)) {
+    return interaction.reply({
+      content: 'Only Owner, Developer, Community Manager, or Head Moderator can post the panel.',
+      ephemeral: true,
+    });
+  }
+
+  const channel =
+    interaction.guild.channels.cache.get(TICKETS.panelChannelId) ?? interaction.channel;
+
+  if (!channel || !channel.isTextBased()) {
+    return interaction.reply({
+      content: 'I can’t find the ticket panel channel. Check `TICKETS.panelChannelId` in config.js.',
+      ephemeral: true,
+    });
+  }
+
+  await channel.send(ticketPanelPayload());
+  return interaction.reply({
+    content: `Ticket panel posted in <#${channel.id}>.`,
+    ephemeral: true,
+  });
+}
+
+async function handleTicketCreate(interaction) {
+  if (!interaction.guild) return;
+
+  const existing = findOpenTicket(interaction.guild.id, interaction.user.id);
+  if (existing) {
+    return interaction.reply({
+      content: `You already have a ticket open: <#${existing.channelId}>`,
+      ephemeral: true,
+    });
+  }
+
+  const modal = new ModalBuilder().setCustomId('ticket_modal').setTitle('Open a Support Ticket');
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId('ticket_reason')
+        .setLabel('What do you need help with?')
+        .setStyle(TextInputStyle.Paragraph)
+        .setPlaceholder('Explain the issue — names, links, or screenshots help.')
+        .setMaxLength(500)
+        .setRequired(true),
+    ),
+  );
+
+  await interaction.showModal(modal);
+}
+
+async function handleTicketModal(interaction) {
+  const guild = interaction.guild;
+  if (!guild) return;
+
+  const reason = interaction.fields.getTextInputValue('ticket_reason').trim();
+  const existing = findOpenTicket(guild.id, interaction.user.id);
+
+  if (existing) {
+    return interaction.reply({
+      content: `You already have a ticket open: <#${existing.channelId}>`,
+      ephemeral: true,
+    });
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const number = ticketState.counter + 1;
+  const slug =
+    interaction.user.username
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '')
+      .slice(0, 20) || 'user';
+
+  let channel;
+  try {
+    channel = await guild.channels.create({
+      name: `ticket-${String(number).padStart(4, '0')}-${slug}`,
+      type: ChannelType.GuildText,
+      parent: TICKETS.categoryId,
+      topic: `Ticket ${ticketNumberLabel(number)} • ${interaction.user.tag}`,
+      permissionOverwrites: [
+        {
+          id: guild.roles.everyone.id,
+          type: OverwriteType.Role,
+          deny: [PermissionFlagsBits.ViewChannel],
+        },
+        {
+          id: interaction.user.id,
+          type: OverwriteType.Member,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.AttachFiles,
+          ],
+        },
+        {
+          id: TICKETS.staffRoleId,
+          type: OverwriteType.Role,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.ManageMessages,
+            PermissionFlagsBits.AttachFiles,
+          ],
+        },
+        {
+          id: interaction.client.user.id,
+          type: OverwriteType.Member,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.ManageChannels,
+            PermissionFlagsBits.ManageMessages,
+            PermissionFlagsBits.AttachFiles,
+          ],
+        },
+      ],
+    });
+  } catch (error) {
+    console.error('Failed to create ticket channel:', error);
+    return interaction.editReply({
+      content: 'I couldn’t create the ticket channel. Check that I have **Manage Channels**.',
+    });
+  }
+
+  ticketState.counter = number;
+  ticketState.open[channel.id] = {
+    guildId: guild.id,
+    userId: interaction.user.id,
+    number,
+    reason,
+    claimedBy: null,
+    createdAt: new Date().toISOString(),
+    welcomeMessageId: null,
+  };
+  saveTicketState();
+
+  const welcome = await channel.send(ticketWelcomeMessage(ticketState.open[channel.id]));
+  ticketState.open[channel.id].welcomeMessageId = welcome.id;
+  saveTicketState();
+
+  return interaction.editReply({ content: `🎫 Your ticket is ready: <#${channel.id}>` });
+}
+
+async function handleTicketClaim(interaction) {
+  const ticket = ticketState.open[interaction.channelId];
+
+  if (!ticket) {
+    return interaction.reply({
+      content: 'This channel is not an open ticket.',
+      ephemeral: true,
+    });
+  }
+
+  if (!canClaimTickets(interaction.member, interaction.guild)) {
+    return interaction.reply({
+      content:
+        'Only **Owner**, **Developer**, **Community Manager**, or **Head Moderator** can claim tickets.',
+      ephemeral: true,
+    });
+  }
+
+  if (ticket.claimedBy && ticket.claimedBy !== interaction.user.id) {
+    return interaction.reply({
+      content: `This ticket is already claimed by <@${ticket.claimedBy}>.`,
+      ephemeral: true,
+    });
+  }
+
+  ticket.claimedBy = interaction.user.id;
+  saveTicketState();
+
+  await interaction.channel.permissionOverwrites
+    .edit(
+      interaction.user.id,
+      {
+        ViewChannel: true,
+        SendMessages: true,
+        ReadMessageHistory: true,
+      },
+      { reason: `Ticket claimed by ${interaction.user.tag}` },
+    )
+    .catch(() => {});
+
+  if (ticket.welcomeMessageId) {
+    const message = await interaction.channel.messages
+      .fetch(ticket.welcomeMessageId)
+      .catch(() => null);
+    if (message) await message.edit(ticketWelcomeMessage(ticket)).catch(() => {});
+  }
+
+  return interaction.reply({ content: `🙋 Claimed by <@${interaction.user.id}>.` });
+}
+
+async function handleTicketClose(interaction) {
+  const ticket = ticketState.open[interaction.channelId];
+  const allowed =
+    canClaimTickets(interaction.member, interaction.guild) ||
+    (ticket && ticket.userId === interaction.user.id);
+
+  if (!allowed) {
+    return interaction.reply({
+      content: 'Only staff or the ticket owner can close this ticket.',
+      ephemeral: true,
+    });
+  }
+
+  return interaction.reply({
+    content: 'Close this ticket? A transcript will be saved to the staff logs.',
+    ephemeral: true,
+    components: [
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 4, custom_id: 'ticket_close_confirm', label: 'Close ticket' },
+          { type: 2, style: 2, custom_id: 'ticket_close_cancel', label: 'Cancel' },
+        ],
+      },
+    ],
+  });
+}
+
+async function buildTicketTranscript(channel) {
+  const messages = await channel.messages.fetch({ limit: 100 }).catch(() => null);
+  if (!messages || messages.size === 0) return null;
+
+  return [...messages.values()]
+    .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+    .map((message) => {
+      const time = new Date(message.createdTimestamp)
+        .toISOString()
+        .replace('T', ' ')
+        .slice(0, 16);
+      const files = message.attachments.size
+        ? ` [files: ${[...message.attachments.values()].map((file) => file.name).join(', ')}]`
+        : '';
+      return `[${time}] ${message.author.tag}: ${message.content || ''}${files}`;
+    })
+    .join('\n');
+}
+
+async function handleTicketCloseConfirm(interaction) {
+  const ticket = ticketState.open[interaction.channelId];
+
+  if (!ticket) {
+    return interaction
+      .update({ content: 'This ticket is no longer open.', embeds: [], components: [] })
+      .catch(() => {});
+  }
+
+  const allowed =
+    canClaimTickets(interaction.member, interaction.guild) ||
+    ticket.userId === interaction.user.id;
+
+  if (!allowed) {
+    return interaction.reply({
+      content: 'Only staff or the ticket owner can close this ticket.',
+      ephemeral: true,
+    });
+  }
+
+  await interaction.deferUpdate().catch(() => {});
+
+  const transcript = await buildTicketTranscript(interaction.channel);
+  const logChannel = await getTextChannel(interaction.guild, CHANNELS.staffLogs);
+
+  if (logChannel) {
+    const files = transcript
+      ? [
+          new AttachmentBuilder(Buffer.from(transcript, 'utf8'), {
+            name: `ticket-${String(ticket.number).padStart(4, '0')}.txt`,
+          }),
+        ]
+      : [];
+
+    await logChannel
+      .send({
+        embeds: [
+          {
+            color: 0xed4245,
+            title: `🎫 Ticket ${ticketNumberLabel(ticket.number)} closed`,
+            fields: [
+              { name: 'Opened by', value: `<@${ticket.userId}>`, inline: true },
+              {
+                name: 'Claimed by',
+                value: ticket.claimedBy ? `<@${ticket.claimedBy}>` : 'Nobody',
+                inline: true,
+              },
+              { name: 'Closed by', value: `<@${interaction.user.id}>`, inline: true },
+              { name: 'Reason', value: ticket.reason || 'No reason given.' },
+            ],
+            timestamp: new Date().toISOString(),
+          },
+        ],
+        files,
+      })
+      .catch((error) => console.error('Failed to log ticket transcript:', error));
+  }
+
+  delete ticketState.open[interaction.channelId];
+  saveTicketState();
+
+  await interaction
+    .editReply({ content: '🔒 Closing ticket in 4 seconds — transcript saved.', embeds: [], components: [] })
+    .catch(() => {});
+
+  setTimeout(
+    () => interaction.channel.delete(`Ticket closed by ${interaction.user.tag}`).catch(() => {}),
+    4000,
+  );
+}
+
+async function showServerStats(interaction) {
+  const { guild } = interaction;
+  await interaction.deferReply({ ephemeral: true });
+
+  const fetched = await guild.members.fetch().catch(() => null);
+  const list = fetched ? [...fetched.values()] : [...guild.members.cache.values()];
+  const humans = list.filter((member) => !member.user.bot).length;
+  const bots = list.length - humans;
+
+  const staffRole = guild.roles.cache.get(TICKETS.staffRoleId);
+  const staff = staffRole ? staffRole.members.size : 0;
+  const openTickets = Object.values(ticketState.open).filter(
+    (ticket) => ticket.guildId === guild.id,
+  ).length;
+  const afk = [...afkMembers.keys()].filter((key) => key.startsWith(`${guild.id}:`)).length;
+
+  await interaction.editReply({
+    embeds: [
+      {
+        color: 0x5865f2,
+        title: `📊 ${guild.name}`,
+        fields: [
+          { name: 'Members', value: String(guild.memberCount), inline: true },
+          { name: 'Humans', value: String(humans), inline: true },
+          { name: 'Bots', value: String(bots), inline: true },
+          { name: 'Staff', value: String(staff), inline: true },
+          { name: 'Open tickets', value: String(openTickets), inline: true },
+          { name: 'AFK', value: String(afk), inline: true },
+        ],
+        footer: { text: `Boosts: ${guild.premiumSubscriptionCount ?? 0} • RLRP` },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  });
+}
+
+loadTicketState();
 
 // ---------------------------------------------------------------------------
 // AFK: .afk [reason] marks a member away. Mentioning or replying to them tells
