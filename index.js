@@ -614,7 +614,7 @@ function ssuContent(state) {
   const count = state.voters.size;
 
   if (state.started) {
-    return `${ping} ✅ **Server Start-Up confirmed** — **${count}/${state.required}** votes. The server is starting!`;
+    return `${ping} ✅ **Server Start-Up confirmed** — **${count}/${state.required}** votes. **Join Up!**`;
   }
 
   if (state.expired) {
@@ -658,13 +658,15 @@ function ssuEmbed(state) {
   const description = [state.note || 'Vote below to get the server started.'];
 
   if (state.started) {
-    description.push('\n**Goal reached — hop in and start the server!**');
+    description.push('\n**Goal reached — Join Up!**');
   } else if (state.expired) {
     description.push(
       `\n**Voting closed — the ${SSU.durationMinutes}-minute window ended.**`,
     );
   } else {
-    description.push(`⏳ **Voting closes** <t:${closesAt}:R>`);
+    description.push(
+      `⏳ **Expires <t:${closesAt}:R>** (<t:${closesAt}:t>) — ${SSU.durationMinutes} minutes to vote.`,
+    );
   }
 
   return {
@@ -709,6 +711,24 @@ function ssuComponents(state) {
       ],
     },
   ];
+}
+
+// Fires once, when the last needed vote lands: pings every voter and the Staff
+// role with a "Join Up!" call to action.
+async function announceSsuStarted(interaction, state) {
+  const channel = interaction.channel;
+  if (!channel?.isTextBased()) return;
+
+  const voters = [...state.voters];
+  const header = `<@&${SSU.staffRoleId}> ✅ **${voters.length}/${state.required} votes reached — the server start-up is a GO!** **Join Up!**`;
+  const mentionList = voters.map((id) => `<@${id}>`).join(' ');
+  const withMentions = `${header}\n${mentionList}`;
+
+  await channel.send({
+    content: mentionList && withMentions.length <= 1900 ? withMentions : header,
+    allowedMentions: { users: voters, roles: [SSU.staffRoleId] },
+    reply: { messageReference: interaction.message.id, failIfNotExists: false },
+  });
 }
 
 async function handleSsu(interaction) {
@@ -801,6 +821,7 @@ async function handleSsuVote(interaction) {
   }
 
   const hadVote = state.voters.has(interaction.user.id);
+  const wasStarted = state.started;
   if (hadVote) {
     state.voters.delete(interaction.user.id);
   } else {
@@ -816,6 +837,12 @@ async function handleSsuVote(interaction) {
     embeds: [ssuEmbed(state)],
     components: ssuComponents(state),
   });
+
+  if (!wasStarted && state.started) {
+    await announceSsuStarted(interaction, state).catch((error) =>
+      console.warn('Could not announce the SSU start:', error.message),
+    );
+  }
 
   const count = state.voters.size;
   await interaction
