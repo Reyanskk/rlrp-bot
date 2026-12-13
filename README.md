@@ -143,6 +143,14 @@ When someone posts a message that is just **`code`** (case doesn't matter, `code
 
 Limited to one reply per channel every 10 seconds. Edit the trigger or the text in `config.js` → `AUTO_REPLIES`.
 
+## AFK
+
+- `.afk` or `.afk <reason>` — marks you away (e.g. `.afk eating dinner`)
+- Anyone who **@mentions** you or **replies** to one of your messages gets:
+  > 😴 @you has been AFK for **42 min** — eating dinner.
+- Your next message clears it and the bot replies with how long you were gone
+- AFK state is saved to `data/afk.json`, so restarts don't wipe it
+
 ## Notes
 
 - Your invite link uses `permissions=8`, which is **Administrator** — the bot gets every permission. You can regenerate the link with only the permissions you need later.

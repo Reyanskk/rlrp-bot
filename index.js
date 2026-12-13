@@ -391,6 +391,7 @@ client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
 
 // Text moderation commands (rl!mute, rl!warn, ...) and simple auto-replies.
 client.on(Events.MessageCreate, (message) => {
+  handleAfk(message).catch((error) => console.error('AFK handler failed:', error));
   handleAutoReply(message).catch((error) =>
     console.error('Auto-reply failed:', error),
   );
@@ -1643,9 +1644,132 @@ async function showVersion(interaction) {
 }
 
 // ---------------------------------------------------------------------------
-// Auto-replies: a message that is just "code" gets the private server code.
+// AFK: .afk [reason] marks a member away. Mentioning or replying to them tells
+// everyone how long they've been gone; their next message clears it.
 // ---------------------------------------------------------------------------
 
+const AFK_STATE_FILE = path.join(__dirname, 'data', 'afk.json');
+const AFK_COMMAND = '.afk';
+const afkMembers = new Map(); // `${guildId}:${userId}` -> { reason, since }
+
+function afkKey(guildId, userId) {
+  return `${guildId}:${userId}`;
+}
+
+function loadAfk() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(AFK_STATE_FILE, 'utf8'));
+    for (const [key, state] of Object.entries(raw)) {
+      if (!state || typeof state.since !== 'number') continue;
+      afkMembers.set(key, {
+        reason: typeof state.reason === 'string' && state.reason ? state.reason : null,
+        since: state.since,
+      });
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the AFK state:', error.message);
+    }
+  }
+}
+
+function saveAfk() {
+  try {
+    fs.mkdirSync(path.dirname(AFK_STATE_FILE), { recursive: true });
+    const plain = {};
+    for (const [key, state] of afkMembers) plain[key] = state;
+    fs.writeFileSync(AFK_STATE_FILE, JSON.stringify(plain, null, 2));
+  } catch (error) {
+    console.warn('Could not save the AFK state:', error.message);
+  }
+}
+
+function afkDuration(since) {
+  const minutes = Math.max(0, Math.floor((Date.now() - since) / 60000));
+  if (minutes < 1) return 'less than a minute';
+  if (minutes < 60) return `${minutes} min`;
+
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    const mins = minutes % 60;
+    return mins ? `${hours}h ${mins}m` : `${hours}h`;
+  }
+
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+function afkNotice(userId, state) {
+  const reason = state.reason ? ` — ${state.reason}` : '';
+  return `😴 <@${userId}> has been AFK for **${afkDuration(state.since)}**${reason}.`;
+}
+
+async function handleAfk(message) {
+  if (!message.guild || message.author.bot) return;
+  if (typeof message.content !== 'string') return;
+
+  const content = message.content.trim();
+  const lower = content.toLowerCase();
+  const key = afkKey(message.guild.id, message.author.id);
+
+  if (lower === AFK_COMMAND || lower.startsWith(`${AFK_COMMAND} `)) {
+    const reason = content.slice(AFK_COMMAND.length).trim();
+    const existed = afkMembers.has(key);
+    afkMembers.set(key, { reason: reason || null, since: Date.now() });
+    saveAfk();
+
+    return message
+      .reply({
+        content: existed
+          ? `😴 AFK timer restarted${reason ? ` — ${reason}` : ''}.`
+          : reason
+            ? `😴 You're now AFK — ${reason}. I'll tell anyone who pings or replies to you.`
+            : "😴 You're now AFK. I'll tell anyone who pings or replies to you.",
+        allowedMentions: { repliedUser: true },
+      })
+      .catch(() => {});
+  }
+
+  const own = afkMembers.get(key);
+  if (own) {
+    afkMembers.delete(key);
+    saveAfk();
+    await message
+      .reply({
+        content: `👋 Welcome back <@${message.author.id}>! You were AFK for **${afkDuration(own.since)}**.`,
+        allowedMentions: { repliedUser: true },
+      })
+      .catch(() => {});
+  }
+
+  const targets = new Set();
+  for (const user of message.mentions.users.values()) {
+    if (user.id !== message.author.id && !user.bot) targets.add(user.id);
+  }
+  if (message.mentions.repliedUser && message.mentions.repliedUser.id !== message.author.id) {
+    targets.add(message.mentions.repliedUser.id);
+  }
+
+  const notices = [];
+  for (const id of [...targets].slice(0, 3)) {
+    const state = afkMembers.get(afkKey(message.guild.id, id));
+    if (state) notices.push(afkNotice(id, state));
+  }
+
+  if (notices.length) {
+    await message
+      .reply({
+        content: notices.join('\n'),
+        allowedMentions: { repliedUser: false, parse: [] },
+      })
+      .catch(() => {});
+  }
+}
+
+loadAfk();
+
+// ---------------------------------------------------------------------------
+// Auto-replies: a message that is just "code" gets the private server code.
+// ---------------------------------------------------------------------------
 const autoReplyCooldowns = new Map();
 const AUTO_REPLY_COOLDOWN_MS = 10_000;
 
