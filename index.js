@@ -10,6 +10,7 @@ const {
   Routes,
   SlashCommandBuilder,
   PermissionFlagsBits,
+  ActivityType,
   version: discordJsVersion,
 } = require('discord.js');
 const {
@@ -189,9 +190,37 @@ async function registerCommandsForAllGuilds() {
   }
 }
 
+// Bot status under its name. Rotates so it never looks frozen.
+const PRESENCE_ROTATION = [
+  { type: ActivityType.Watching, name: 'over RLRP 🎄' },
+  { type: ActivityType.Listening, name: 'rl!help' },
+  { type: ActivityType.Watching, name: 'the streets of RLRP' },
+  { type: ActivityType.Playing, name: 'Real Life Roleplay' },
+];
+
+let presenceTimer = null;
+
+function startPresence(user) {
+  let index = 0;
+
+  const apply = () => {
+    const status = PRESENCE_ROTATION[index % PRESENCE_ROTATION.length];
+    Promise.resolve(
+      user.setPresence({ status: 'online', activities: [{ type: status.type, name: status.name }] }),
+    ).catch(() => {});
+    index += 1;
+  };
+
+  apply();
+  if (presenceTimer) clearInterval(presenceTimer);
+  presenceTimer = setInterval(apply, 45000);
+  presenceTimer.unref?.();
+}
+
 function registerClientHandlers(client) {
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
+  startPresence(readyClient.user);
 
   try {
     await registerCommandsForAllGuilds();
