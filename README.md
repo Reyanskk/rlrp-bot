@@ -189,6 +189,12 @@ Trident-style shift tracking with the **🟢 On Shift** and **🟡 On Break** ro
 - Active shifts and history are saved to `data/shifts.json`, so restarts keep timers running.
 - `/serverstats` shows open tickets and AFK; shift totals appear in `/shift stats`.
 
+## Updates channel
+
+**#📢・updates** sits under the Information category and is read-only for `@everyone` (Staff can still post).
+
+Every time a new build starts, the bot posts an update embed there with the version, commit, and that commit's message. It records the last announced build in `data/updates.json`, so restarts and redeploys of the same build don't spam it.
+
 ## Notes
 
 - Your invite link uses `permissions=8`, which is **Administrator** — the bot gets every permission. You can regenerate the link with only the permissions you need later.
