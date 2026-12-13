@@ -17,6 +17,8 @@ A small starter bot built with [discord.js](https://discord.js.org/), for applic
 - `/syncprefixes` — re-apply the rank prefix to every staff member's nickname *(Owner / Developer / Community Manager / Manage Nicknames)*
 - `/ssu votes:<number> [note]` — post a **Server Start-Up** vote in **#staff-sub-announcement**: pings the **Staff** role and adds a **Vote to start** button. Clicking again removes your vote; the message shows a live **“Expires in 30 minutes”** countdown, and when the goal is reached it pings every voter with **Join Up!** and closes the button. Votes expire after **30 minutes**. *(Owner role only)*
 
+- `/version` — show the bot version, build commit, discord.js/Node versions, and uptime
+
 > Role commands only work for roles **below the bot's highest role**. Keeping the bot's role near the top of the role list avoids surprises.
 
 ## Permissions and safety

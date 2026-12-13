@@ -10,6 +10,7 @@ const {
   Routes,
   SlashCommandBuilder,
   PermissionFlagsBits,
+  version: discordJsVersion,
 } = require('discord.js');
 const {
   INFRACTIONS,
@@ -21,6 +22,7 @@ const {
   STAFF_APPLY_BUTTON_ID,
   SSU,
 } = require('./config');
+const { version: BOT_VERSION } = require('./package.json');
 
 const token = process.env.DISCORD_TOKEN;
 const clientId = process.env.CLIENT_ID;
@@ -146,6 +148,9 @@ const commands = [
         .setDescription('Optional details shown with the vote (time, game, etc.)')
         .setMaxLength(300),
     ),
+  new SlashCommandBuilder()
+    .setName('version')
+    .setDescription('Show the bot version, build commit, and uptime'),
 ].map((command) => command.toJSON());
 
 let client;
@@ -256,6 +261,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             '`/ranks` — show the staff promotion ladder and its prefixes',
             '`/syncprefixes` — re-apply rank prefixes and BOT tags to nicknames',
             '`/ssu <votes>` — post a Server Start-Up vote with a button in #staff-sub-announcement (Owner only, closes after 30 min)',
+            '`/version` — show the bot version, commit, and uptime',
           ].join('\n'),
           ephemeral: true,
         });
@@ -309,6 +315,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       case 'ssu':
         await handleSsu(interaction);
+        break;
+
+      case 'version':
+        await showVersion(interaction);
         break;
 
       default:
@@ -1397,6 +1407,80 @@ async function syncAllPrefixes(interaction) {
     ]
       .filter(Boolean)
       .join('\n'),
+  });
+}
+
+function formatUptime(milliseconds) {
+  const totalMinutes = Math.max(0, Math.floor(milliseconds / 60000));
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  const parts = [];
+  if (days) parts.push(`${days}d`);
+  if (hours) parts.push(`${hours}h`);
+  parts.push(`${minutes}m`);
+  return parts.join(' ');
+}
+
+// Best-effort build commit. Works when the folder is a git checkout (Wispbyte
+// Clone, local dev) and falls back to GIT_COMMIT when .git is not shipped.
+function readBuildCommit() {
+  if (process.env.GIT_COMMIT) return process.env.GIT_COMMIT.slice(0, 7);
+
+  try {
+    const gitDir = path.join(__dirname, '.git');
+    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+
+    if (!head.startsWith('ref: ')) return head.slice(0, 7);
+
+    const ref = head.slice(5).trim();
+    const refFile = path.join(gitDir, ref);
+    if (fs.existsSync(refFile)) return fs.readFileSync(refFile, 'utf8').trim().slice(0, 7);
+
+    const packed = fs.readFileSync(path.join(gitDir, 'packed-refs'), 'utf8');
+    const match = packed.split('\n').find((line) => line.endsWith(` ${ref}`));
+    if (match) return match.split(' ')[0].slice(0, 7);
+  } catch {
+    // No git data on this host — that is fine.
+  }
+
+  return null;
+}
+
+async function showVersion(interaction) {
+  const commit = readBuildCommit();
+  const readyTimestamp = client.readyTimestamp;
+  const uptime = readyTimestamp
+    ? formatUptime(Date.now() - readyTimestamp)
+    : 'starting up';
+
+  const fields = [
+    { name: 'Version', value: `v${BOT_VERSION}`, inline: true },
+    { name: 'Commit', value: commit ? `\`${commit}\`` : 'unknown', inline: true },
+    { name: 'Uptime', value: uptime, inline: true },
+    { name: 'discord.js', value: discordJsVersion, inline: true },
+    { name: 'Node', value: process.version, inline: true },
+  ];
+
+  if (readyTimestamp) {
+    fields.push({
+      name: 'Online since',
+      value: `<t:${Math.floor(readyTimestamp / 1000)}:R>`,
+      inline: true,
+    });
+  }
+
+  return interaction.reply({
+    embeds: [
+      {
+        color: 0x5865f2,
+        title: 'RLRP Bot',
+        description: 'Real Life Roleplay staff bot',
+        fields,
+        timestamp: new Date().toISOString(),
+      },
+    ],
+    ephemeral: true,
   });
 }
 
