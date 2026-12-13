@@ -191,11 +191,14 @@ async function registerCommandsForAllGuilds() {
 }
 
 // Bot status under its name. Rotates so it never looks frozen.
+// Discord shows the verb ("Watching", "Listening to", …) in the member list but
+// hides it on the bot's profile card, where only the name is drawn next to an
+// icon — so every name here has to read well on its own.
 const PRESENCE_ROTATION = [
-  { type: ActivityType.Watching, name: 'over RLRP 🎄' },
-  { type: ActivityType.Listening, name: 'rl!help' },
-  { type: ActivityType.Watching, name: 'the streets of RLRP' },
-  { type: ActivityType.Playing, name: 'Real Life Roleplay' },
+  { type: ActivityType.Watching, name: 'RLRP 🎄 | Real Life Roleplay' },
+  { type: ActivityType.Listening, name: 'rl!help for commands' },
+  { type: ActivityType.Playing, name: 'Real Life Roleplay 🎄' },
+  { type: ActivityType.Watching, name: 'RLRP staff on duty' },
 ];
 
 let presenceTimer = null;
