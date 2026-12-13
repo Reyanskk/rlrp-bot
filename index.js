@@ -1018,7 +1018,7 @@ async function getTextChannel(guild, channelId) {
   return fetched?.isTextBased() ? fetched : null;
 }
 
-async function sendInfractionReceipt(interaction, user, type, reason, isBan) {
+async function sendInfractionReceipt(interaction, user, type, reason, isBan, extraFields = []) {
   const embed = {
     color: 0xe74c3c,
     title: isBan ? 'User Banned' : 'Infraction Issued',
@@ -1028,6 +1028,7 @@ async function sendInfractionReceipt(interaction, user, type, reason, isBan) {
       `**Reason:** ${reason}`,
       `**Moderator:** <@${interaction.user.id}>`,
     ].join('\n'),
+    fields: extraFields.length ? extraFields : undefined,
     timestamp: new Date().toISOString(),
   };
 
@@ -1126,24 +1127,71 @@ async function handleInfract(interaction) {
     });
   }
 
-  if (member.roles.cache.has(role.id)) {
+  const auditReason = `${type.label} — ${reason} (by ${interaction.user.tag})`;
+  const hasRole = member.roles.cache.has(role.id);
+
+  if (hasRole && type.value !== 'staff_demotion') {
     return interaction.reply({
       content: `**${user.tag}** already has **${role.name}**.`,
       ephemeral: true,
     });
   }
 
-  try {
-    await member.roles.add(role, `${type.label} — ${reason} (by ${interaction.user.tag})`);
-  } catch (error) {
-    console.error(`Failed to add infraction role to ${user.tag}:`, error);
-    return interaction.reply({
-      content: `Couldn't give **${role.name}** to **${user.tag}**. Check my **Manage Roles** permission and role position.`,
-      ephemeral: true,
-    });
+  let rankChange = null;
+
+  // A Staff Demotion infraction removes an actual rank, not just a tag.
+  if (type.value === 'staff_demotion') {
+    try {
+      rankChange = await demoteMemberOneRank(member, auditReason);
+    } catch (error) {
+      console.error(`Failed to demote ${user.tag} with /infract:`, error);
+      return interaction.reply({
+        content: `Couldn't demote **${user.tag}**. Check that every staff rank role exists and my role is above them.`,
+        ephemeral: true,
+      });
+    }
+
+    if (!rankChange.changed && hasRole) {
+      return interaction.reply({
+        content: `**${user.tag}** already has **${role.name}** and has no staff rank to demote.`,
+        ephemeral: true,
+      });
+    }
   }
 
-  return sendInfractionReceipt(interaction, user, type, reason, false);
+  if (!hasRole) {
+    try {
+      await member.roles.add(role, auditReason);
+    } catch (error) {
+      console.error(`Failed to add infraction role to ${user.tag}:`, error);
+      return interaction.reply({
+        content: `Couldn't give **${role.name}** to **${user.tag}**. Check my **Manage Roles** permission and role position.`,
+        ephemeral: true,
+      });
+    }
+  }
+
+  if (rankChange?.changed) {
+    const prefix = rankChange.toIndex >= 0 ? PROMOTION_LADDER[rankChange.toIndex].prefix : null;
+    await applyNicknamePrefix(member, prefix, `Staff demotion — ${reason}`);
+  }
+
+  return sendInfractionReceipt(
+    interaction,
+    user,
+    type,
+    reason,
+    false,
+    rankChange?.changed
+      ? [
+          {
+            name: 'Rank',
+            value: `**${rankChange.from}** → **${rankChange.to ?? 'No staff rank'}**`,
+            inline: true,
+          },
+        ]
+      : [],
+  );
 }
 
 function hasPromotionAccess(interaction) {
@@ -1159,6 +1207,39 @@ function currentRankIndex(member) {
     if (member.roles.cache.has(PROMOTION_LADDER[i].roleId)) index = i;
   }
   return index;
+}
+
+// Drops a staff member one rank. Used by the Staff Demotion infraction, so the
+// punishment actually removes their rank instead of only tagging them.
+async function demoteMemberOneRank(member, reason) {
+  const guild = member.guild;
+  const fromIndex = currentRankIndex(member);
+
+  if (fromIndex === -1) {
+    return { changed: false, fromIndex, toIndex: -1, from: null, to: null };
+  }
+
+  const toIndex = fromIndex - 1;
+  const newRole = toIndex >= 0 ? guild.roles.cache.get(PROMOTION_LADDER[toIndex].roleId) : null;
+
+  if (toIndex >= 0 && !newRole) {
+    throw new Error(`Missing role for ${PROMOTION_LADDER[toIndex].name}`);
+  }
+
+  const rolesToRemove = PROMOTION_LADDER.map((rank, index) =>
+    index !== toIndex ? guild.roles.cache.get(rank.roleId) : null,
+  ).filter((role) => role && member.roles.cache.has(role.id));
+
+  if (newRole) await member.roles.add(newRole, reason);
+  if (rolesToRemove.length) await member.roles.remove(rolesToRemove, reason);
+
+  return {
+    changed: true,
+    fromIndex,
+    toIndex,
+    from: PROMOTION_LADDER[fromIndex].name,
+    to: toIndex >= 0 ? PROMOTION_LADDER[toIndex].name : null,
+  };
 }
 
 async function handleRankChange(interaction, action) {

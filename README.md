@@ -9,7 +9,7 @@ A small starter bot built with [discord.js](https://discord.js.org/), for applic
 - `/serverinfo` — server name, member count, owner, creation date
 - `/addrole user:@member role:@role` — give a member a role *(requires Manage Roles)*
 - `/removerole user:@member role:@role` — take a role away *(requires Manage Roles)*
-- `/infract user:@member infraction:<type> reason:<why>` — applies the matching infraction role (verbal warning → staff termination). **Banned** and **Staff Termination** ban the user instead. Staff only; every infraction is posted to **#infractions**.
+- `/infract user:@member infraction:<type> reason:<why>` — applies the matching infraction role (verbal warning → staff termination). **Banned** and **Staff Termination** ban the user instead. **Staff Demotion** also drops the member one rank on the promotion ladder and updates their nickname prefix. Staff only; every infraction is posted to **#infractions**.
 - `/promote user:@member [reason]` — move a staff member up one rank *(Owner / Developer / Community Manager)*
 - `/demote user:@member [reason]` — move a staff member down one rank *(Owner / Developer / Community Manager)*
 - `/setrank user:@member rank:<rank> [reason]` — set an exact staff rank *(Owner / Developer / Community Manager)*
