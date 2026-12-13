@@ -21,6 +21,7 @@ const {
   STAFF_APPLY_ROLE_IDS,
   STAFF_APPLY_BUTTON_ID,
   SSU,
+  PREFIX,
 } = require('./config');
 const { version: BOT_VERSION } = require('./package.json');
 
@@ -338,11 +339,18 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
 client.on(Events.Error, (error) => console.error('Client error:', error));
 
-  // When a staff role is added or removed by hand, resync that member's prefix.
-  client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
-    if (oldMember.roles.cache.equals(newMember.roles.cache)) return;
-    syncRankPrefix(newMember, 'Staff roles changed').catch(() => {});
-  });
+// When a staff role is added or removed by hand, resync that member's prefix.
+client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+  if (oldMember.roles.cache.equals(newMember.roles.cache)) return;
+  syncRankPrefix(newMember, 'Staff roles changed').catch(() => {});
+});
+
+// Text moderation commands (rl!mute, rl!warn, ...).
+client.on(Events.MessageCreate, (message) => {
+  handlePrefixCommand(message).catch((error) =>
+    console.error('Prefix command failed:', error),
+  );
+});
 }
 
 const ALL_PREFIXES = [...PROMOTION_LADDER.map((rank) => rank.prefix), 'BOT'];
@@ -979,6 +987,8 @@ function hasOwnerRank(member, guild) {
 }
 
 function isStaffMember(member) {
+  if (!member || !member.permissions) return false;
+
   if (
     member.permissions.has(PermissionFlagsBits.Administrator) ||
     member.permissions.has(PermissionFlagsBits.ManageRoles)
@@ -1585,6 +1595,366 @@ async function showVersion(interaction) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Prefix moderation commands: rl!mute @user, rl!warn @user, rl!kick, ...
+// ---------------------------------------------------------------------------
+
+const MOD_PREFIX_COMMANDS = [
+  'mute',
+  'unmute',
+  'warn',
+  'clearwarns',
+  'kick',
+  'ban',
+  'unban',
+  'timeout',
+  'purge',
+  'slowmode',
+  'lock',
+  'unlock',
+  'help',
+];
+
+function parseDuration(value) {
+  const match = /^(\d{1,3})(s|m|h|d)$/i.exec(String(value || ''));
+  if (!match) return null;
+  const factor = { s: 1000, m: 60000, h: 3600000, d: 86400000 }[match[2].toLowerCase()];
+  return Number(match[1]) * factor;
+}
+
+function modRoleId(typeValue) {
+  return INFRACTIONS.find((entry) => entry.value === typeValue)?.roleId;
+}
+
+async function resolveModTarget(message, args) {
+  const mentioned = message.mentions.members.first();
+  if (mentioned) return mentioned;
+
+  const id = args.find((arg) => /^\d{17,20}$/.test(arg));
+  if (!id) return null;
+  return message.guild.members.fetch(id).catch(() => null);
+}
+
+async function postModerationLog(guild, { action, target, moderator, reason }) {
+  const channel = await getTextChannel(guild, CHANNELS.infractions);
+  if (!channel) return;
+
+  await channel
+    .send({
+      embeds: [
+        {
+          color: 0xed4245,
+          title: `Moderation — ${action}`,
+          description: [
+            `**User:** ${target}`,
+            `**Reason:** ${reason}`,
+            `**By:** ${moderator}`,
+            `**Source:** prefix command`,
+          ].join('\n'),
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    })
+    .catch((error) => console.error('Failed to post moderation log:', error));
+}
+
+async function handlePrefixCommand(message) {
+  if (!message.guild || message.author.bot) return;
+  if (typeof message.content !== 'string') return;
+  if (!message.content.toLowerCase().startsWith(PREFIX)) return;
+
+  const raw = message.content.slice(PREFIX.length).trim();
+  if (!raw) return;
+
+  const [first, ...args] = raw.split(/\s+/);
+  const command = first.toLowerCase();
+  if (!MOD_PREFIX_COMMANDS.includes(command)) return;
+
+  const reply = (content) =>
+    message.reply({ content, allowedMentions: { repliedUser: false } }).catch(() => {});
+
+  if (!isStaffMember(message.member)) {
+    return reply('Only staff can use moderation commands.');
+  }
+
+  const guild = message.guild;
+  const botMember = guild.members.me;
+
+  if (command === 'help') {
+    return reply(
+      [
+        '**Moderation commands**',
+        '`rl!mute @user [reason]` — add the Muted role',
+        '`rl!unmute @user` — remove Muted/Timeout',
+        '`rl!warn @user [reason]` — next warning level (1 → 3)',
+        '`rl!clearwarns @user` — remove every warning role',
+        '`rl!timeout @user 10m [reason]` — Discord timeout',
+        '`rl!kick @user [reason]`',
+        '`rl!ban @user [reason]`',
+        '`rl!unban <user id> [reason]`',
+        '`rl!purge 25` — delete the last 25 messages',
+        '`rl!slowmode 10s` / `rl!slowmode off` — channel slowmode',
+        '`rl!lock` / `rl!unlock` — stop or allow @everyone from chatting here',
+      ].join('\n'),
+    );
+  }
+
+  if (command === 'purge') {
+    const count = Number(args.find((arg) => /^\d+$/.test(arg)));
+    if (!Number.isInteger(count) || count < 1 || count > 100) {
+      return reply('Give a number between 1 and 100 — e.g. `rl!purge 25`.');
+    }
+
+    const deleted = await message.channel
+      .bulkDelete(count, true)
+      .catch((error) => {
+        console.error('Purge failed:', error);
+        return null;
+      });
+
+    if (!deleted) {
+      return reply('I couldn’t delete those messages. I need **Manage Messages** there.');
+    }
+
+    const notice = await message.channel
+      .send(`🧹 Deleted **${deleted.size}** message${deleted.size === 1 ? '' : 's'}.`)
+      .catch(() => null);
+    if (notice) setTimeout(() => notice.delete().catch(() => {}), 4000);
+    return;
+  }
+
+  if (command === 'unban') {
+    const id = args.find((arg) => /^\d{17,20}$/.test(arg));
+    if (!id) return reply('Give the banned user’s ID — e.g. `rl!unban 123456789012345678 appealed`.');
+    const reason = args.filter((arg) => arg !== id).join(' ').trim() || 'No reason provided';
+
+    try {
+      await guild.bans.remove(id, `Unban by ${message.author.tag}: ${reason}`);
+    } catch (error) {
+      console.error('Unban failed:', error);
+      return reply(`I couldn’t unban that ID — make sure it’s actually banned.`);
+    }
+
+    await postModerationLog(guild, {
+      action: 'Unban',
+      target: `<@${id}> (${id})`,
+      moderator: `<@${message.author.id}>`,
+      reason,
+    });
+    return reply(`✅ Unbanned \`${id}\`.`);
+  }
+
+  if (command === 'slowmode') {
+    const token = args[0]?.toLowerCase();
+    let seconds = 0;
+
+    if (token && token !== 'off' && token !== '0') {
+      const parsed = parseDuration(token) ?? (/^\d+$/.test(token) ? Number(token) * 1000 : null);
+      if (!parsed) {
+        return reply('Use `rl!slowmode 10s`, `rl!slowmode 2m`, `rl!slowmode 30` or `rl!slowmode off`.');
+      }
+      seconds = Math.round(parsed / 1000);
+    }
+
+    if (seconds > 21600) seconds = 21600;
+
+    try {
+      await message.channel.setRateLimitPerUser(seconds, `Slowmode by ${message.author.tag}`);
+    } catch (error) {
+      console.error('Slowmode failed:', error);
+      return reply('I couldn’t set slowmode. Check that I have **Manage Channels** here.');
+    }
+
+    return reply(seconds === 0 ? '▶️ Slowmode off.' : `🐌 Slowmode set to **${seconds}s**.`);
+  }
+
+  if (command === 'lock' || command === 'unlock') {
+    const locked = command === 'lock';
+
+    const updated = await message.channel.permissionOverwrites
+      .edit(
+        guild.roles.everyone,
+        { SendMessages: locked ? false : null },
+        { reason: `${locked ? 'Lock' : 'Unlock'} by ${message.author.tag}` },
+      )
+      .catch((error) => {
+        console.error(`${command} failed:`, error);
+        return null;
+      });
+
+    if (!updated) {
+      return reply('I couldn’t change permissions here. Check that I have **Manage Channels**.');
+    }
+
+    await postModerationLog(guild, {
+      action: locked ? 'Channel locked' : 'Channel unlocked',
+      target: `<#${message.channel.id}>`,
+      moderator: `<@${message.author.id}>`,
+      reason: args.join(' ').trim() || 'No reason provided',
+    });
+
+    return reply(locked ? '🔒 Channel locked.' : '🔓 Channel unlocked.');
+  }
+
+  const target = await resolveModTarget(message, args);
+  if (!target) return reply('Mention a member (or give their ID) to use this command.');
+
+  if (target.id === message.author.id) return reply('You can’t moderate yourself.');
+  if (target.id === client.user.id) return reply('I can’t moderate myself.');
+  if (target.id === guild.ownerId) return reply('You can’t moderate the server owner.');
+  if (target.roles.highest.position >= botMember.roles.highest.position) {
+    return reply(`I can’t manage **${target.user.tag}** — their highest role is at or above mine.`);
+  }
+
+  const reason =
+    args
+      .filter((arg) => !/^<@!?\d+>$/.test(arg) && !/^\d{17,20}$/.test(arg))
+      .filter((arg) => !parseDuration(arg))
+      .join(' ')
+      .trim() || 'No reason provided';
+
+  if (command === 'mute') {
+    const role = guild.roles.cache.get(modRoleId('muted'));
+    if (!role) return reply('The **Muted** role is missing from the server.');
+
+    if (target.roles.cache.has(role.id)) {
+      return reply(`**${target.user.tag}** is already muted.`);
+    }
+
+    await target.roles.add(role, `Mute by ${message.author.tag}: ${reason}`);
+    await postModerationLog(guild, {
+      action: 'Mute',
+      target: `<@${target.id}> (${target.user.tag})`,
+      moderator: `<@${message.author.id}>`,
+      reason,
+    });
+    return reply(`🔇 **${target.user.tag}** muted — ${reason}`);
+  }
+
+  if (command === 'unmute') {
+    const ids = [modRoleId('muted'), modRoleId('timeout')].filter(Boolean);
+    const held = ids
+      .map((id) => guild.roles.cache.get(id))
+      .filter((role) => role && target.roles.cache.has(role.id));
+
+    await target.timeout(null, `Unmute by ${message.author.tag}`).catch(() => {});
+
+    if (!held.length) return reply(`**${target.user.tag}** isn’t muted.`);
+
+    await target.roles.remove(held, `Unmute by ${message.author.tag}`);
+    await postModerationLog(guild, {
+      action: 'Unmute',
+      target: `<@${target.id}> (${target.user.tag})`,
+      moderator: `<@${message.author.id}>`,
+      reason: 'Mute lifted',
+    });
+    return reply(`🔊 **${target.user.tag}** unmuted.`);
+  }
+
+  if (command === 'warn') {
+    const warnRoles = ['warning_1', 'warning_2', 'warning_3']
+      .map((value) => modRoleId(value))
+      .filter(Boolean);
+    const nextId = warnRoles.find((id) => !target.roles.cache.has(id));
+    const nextRole = nextId ? guild.roles.cache.get(nextId) : null;
+
+    if (!nextRole) {
+      return reply(`**${target.user.tag}** already has all three warnings.`);
+    }
+
+    await target.roles.add(nextRole, `Warning by ${message.author.tag}: ${reason}`);
+    await postModerationLog(guild, {
+      action: nextRole.name,
+      target: `<@${target.id}> (${target.user.tag})`,
+      moderator: `<@${message.author.id}>`,
+      reason,
+    });
+    return reply(`⚠️ **${target.user.tag}** — **${nextRole.name}** applied.`);
+  }
+
+  if (command === 'clearwarns') {
+    const warnRoles = ['warning_1', 'warning_2', 'warning_3']
+      .map((value) => modRoleId(value))
+      .map((id) => (id ? guild.roles.cache.get(id) : null))
+      .filter((role) => role && target.roles.cache.has(role.id));
+
+    if (!warnRoles.length) {
+      return reply(`**${target.user.tag}** has no warnings.`);
+    }
+
+    await target.roles.remove(warnRoles, `Warnings cleared by ${message.author.tag}`);
+    await postModerationLog(guild, {
+      action: 'Warnings cleared',
+      target: `<@${target.id}> (${target.user.tag})`,
+      moderator: `<@${message.author.id}>`,
+      reason: warnRoles.map((role) => role.name).join(', '),
+    });
+
+    return reply(`🧽 Cleared **${warnRoles.length}** warning(s) for **${target.user.tag}**.`);
+  }
+
+  if (command === 'timeout') {
+    const durationToken = args.find((arg) => parseDuration(arg));
+    const duration = Math.min(
+      parseDuration(durationToken) ?? 10 * 60000,
+      28 * 86400000,
+    );
+
+    try {
+      await target.timeout(duration, `Timeout by ${message.author.tag}: ${reason}`);
+    } catch (error) {
+      console.error('Timeout failed:', error);
+      return reply('I couldn’t time them out. Check that I have **Moderate Members**.');
+    }
+
+    await postModerationLog(guild, {
+      action: 'Timeout',
+      target: `<@${target.id}> (${target.user.tag})`,
+      moderator: `<@${message.author.id}>`,
+      reason: `${reason} — ${Math.round(duration / 60000)} min`,
+    });
+    return reply(
+      `⏳ **${target.user.tag}** timed out for **${Math.round(duration / 60000)} min** — ${reason}`,
+    );
+  }
+
+  if (command === 'kick') {
+    try {
+      await target.kick(`Kick by ${message.author.tag}: ${reason}`);
+    } catch (error) {
+      console.error('Kick failed:', error);
+      return reply('I couldn’t kick them. Check that I have **Kick Members** and a higher role.');
+    }
+
+    await postModerationLog(guild, {
+      action: 'Kick',
+      target: `<@${target.id}> (${target.user.tag})`,
+      moderator: `<@${message.author.id}>`,
+      reason,
+    });
+    return reply(`👢 **${target.user.tag}** kicked — ${reason}`);
+  }
+
+  if (command === 'ban') {
+    try {
+      await guild.members.ban(target.id, {
+        reason: `Ban by ${message.author.tag}: ${reason}`,
+      });
+    } catch (error) {
+      console.error('Ban failed:', error);
+      return reply('I couldn’t ban them. Check that I have **Ban Members** and a higher role.');
+    }
+
+    await postModerationLog(guild, {
+      action: 'Ban',
+      target: `<@${target.id}> (${target.user.tag})`,
+      moderator: `<@${message.author.id}>`,
+      reason,
+    });
+    return reply(`🔨 **${target.user.tag}** banned — ${reason}`);
+  }
+}
+
 async function shutdown() {
   console.log('Shutting down...');
   await client.destroy();
@@ -1594,34 +1964,60 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-function createClient(withMemberIntent) {
-  const intents = [GatewayIntentBits.Guilds];
-  if (withMemberIntent) intents.push(GatewayIntentBits.GuildMembers);
+function createClient({ members = false, content = true } = {}) {
+  const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages];
+  if (members) intents.push(GatewayIntentBits.GuildMembers);
+  if (content) intents.push(GatewayIntentBits.MessageContent);
   return new Client({ intents });
 }
 
+function warnMembersIntent() {
+  console.warn(
+    'Server Members intent is not enabled in the Developer Portal — starting without it.\n' +
+      'Enable it at https://discord.com/developers/applications/1581324996112945356/bot ' +
+      'to rename every member at once and to react to manual role changes.',
+  );
+}
+
+function warnContentIntent() {
+  console.warn(
+    'Message Content intent is not enabled in the Developer Portal — prefix commands (rl!mute, rl!warn, …) are off.\n' +
+      'Enable it at https://discord.com/developers/applications/1581324996112945356/bot → Bot → ' +
+      'Privileged Gateway Intents → Message Content Intent.',
+  );
+}
+
 async function start() {
-  // Try with Server Members so we can see (and rename) every member. If the
-  // intent isn't enabled in the Developer Portal yet, fall back cleanly.
-  client = createClient(true);
-  registerClientHandlers(client);
+  const plans = [
+    { members: true, content: true },
+    { members: false, content: true },
+    { members: false, content: false },
+  ];
 
-  try {
-    await client.login(token);
-    return;
-  } catch (error) {
-    if (!/disallowed intents/i.test(String(error?.message || ''))) throw error;
-
-    console.warn(
-      'Server Members intent is not enabled in the Developer Portal — starting without it.\n' +
-        'Enable it at https://discord.com/developers/applications/1581324996112945356/bot ' +
-        'to rename every member at once and to react to manual role changes.',
-    );
-
-    client = createClient(false);
+  for (let index = 0; index < plans.length; index++) {
+    const plan = plans[index];
+    client = createClient(plan);
     registerClientHandlers(client);
-    await client.login(token);
+
+    try {
+      await client.login(token);
+
+      if (!plan.members) warnMembersIntent();
+      if (!plan.content) warnContentIntent();
+      return;
+    } catch (error) {
+      if (!/disallowed intents/i.test(String(error?.message || ''))) throw error;
+
+      console.warn(
+        `Discord rejected privileged intents (attempt ${index + 1}/${plans.length}) — retrying with fewer.`,
+      );
+      await client.destroy().catch(() => {});
+    }
   }
+
+  throw new Error(
+    'Discord rejected every intent combination. Check the Developer Portal → Bot → Privileged Gateway Intents.',
+  );
 }
 
 start().catch((error) => {

@@ -51,6 +51,9 @@ const PROMOTION_MANAGER_ROLE_IDS = [
   '1580963848339460136', // Owner
 ];
 
+// Prefix used for text moderation commands (rl!mute @user, rl!warn @user, ...)
+const PREFIX = 'rl!';
+
 // Channels where public records are posted.
 const CHANNELS = {
   infractions: '1581207782491955230', // 📉・infractions
@@ -80,4 +83,5 @@ module.exports = {
   STAFF_APPLY_ROLE_IDS,
   STAFF_APPLY_BUTTON_ID,
   SSU,
+  PREFIX,
 };

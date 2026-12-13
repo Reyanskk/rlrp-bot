@@ -19,6 +19,27 @@ A small starter bot built with [discord.js](https://discord.js.org/), for applic
 
 - `/version` — show the bot version, build commit, discord.js/Node versions, and uptime
 
+### Text moderation commands
+
+Prefix: **`rl!`**. These need the **Message Content Intent** enabled in the Developer Portal.
+
+| Command | What it does |
+| --- | --- |
+| `rl!mute @user [reason]` | adds the Muted role |
+| `rl!unmute @user` | removes Muted/Timeout and clears any Discord timeout |
+| `rl!warn @user [reason]` | applies the next warning role (1 → 2 → 3) |
+| `rl!clearwarns @user` | removes every warning role |
+| `rl!timeout @user 10m [reason]` | Discord timeout (default 10m, max 28d) |
+| `rl!kick @user [reason]` | kicks the member |
+| `rl!ban @user [reason]` | bans the member |
+| `rl!unban <user id> [reason]` | removes a ban by ID |
+| `rl!purge 25` | deletes the last 25 messages (1–100) |
+| `rl!slowmode 10s` / `rl!slowmode off` | channel slowmode |
+| `rl!lock` / `rl!unlock` | blocks or allows @everyone from chatting in the channel |
+| `rl!help` | lists these commands |
+
+Every action is posted to **#infractions** with the moderator and reason. Staff-only (`/infract` permissions), and the target must sit below the bot's highest role.
+
 > Role commands only work for roles **below the bot's highest role**. Keeping the bot's role near the top of the role list avoids surprises.
 
 ## Permissions and safety
@@ -100,6 +121,8 @@ Each staff rank puts a short prefix in front of the member's nickname, e.g. `[SA
 - Keep a nickname under 32 characters; anything longer is trimmed to fit.
 
 > For a full-server sweep and automatic updates when roles are edited by hand, enable **Server Members Intent** in the [Developer Portal](https://discord.com/developers/applications/1581324996112945356/bot) → *Bot* → *Privileged Gateway Intents*. The bot starts without it, but can only see members it has already met.
+
+> The `rl!` prefix commands need **Message Content Intent** on the same page. Without it the bot still runs — slash commands keep working — but it can't read message text, so `rl!` commands are ignored (the console prints a warning at startup).
 
 ## Nicknames
 
