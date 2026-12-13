@@ -1,18 +1,24 @@
-# Deploying the RLRP bot to Wispbyte
+# Deploying the RLRP bot
 
-Everything is in `discord-bot-deploy.zip` (no `.env`, no token, no `node_modules`).
+The code lives at **https://github.com/Reyanskk/rlrp-bot** (public).
+Wispbyte pulls from it, so updates are just a `git push` — no more zip uploads.
 
-## 1. Upload
+## First-time Wispbyte setup (do once)
 
-1. Open <https://wispbyte.com/client> → **RLRP Bot** → **Files**.
-2. Delete the old bot files so `index.js` ends up in the server root, not inside a folder.
-3. Upload `discord-bot-deploy.zip`.
-4. Right-click the zip → **Unarchive**.
-5. Check that `index.js`, `config.js`, `package.json` sit at the top level.
+1. Open the server **RLRP Bot** → sidebar → **GitHub** (under *General*).
+2. Fill in:
+   - **Repository:** `https://github.com/Reyanskk/rlrp-bot.git`
+   - **Branch:** `main`
+   - **Authentication:** leave empty (public repo)
+   - **Auto-update on startup:** ON
+3. If the folder already has files: **Files → select all → Delete** first.
+   (Startup variables are stored separately and survive this.)
+4. Click **Clone**.
+5. Confirm `index.js`, `config.js`, `package.json` are in the server root.
 
-## 2. Environment variables
+## Startup (set once)
 
-**Startup → Server Configuration** (these survive file uploads):
+**Startup / Server Configuration** variables:
 
 | Name | Value |
 | --- | --- |
@@ -20,34 +26,39 @@ Everything is in `discord-bot-deploy.zip` (no `.env`, no token, no `node_modules
 | `CLIENT_ID` | `1581324996112945356` |
 | `GUILD_ID` | `1580961576800751699` |
 
-## 3. Runtime
-
-- Docker image: **Node 20** or newer
-- Startup command:
+Startup command:
 
 ```bash
-npm ci --omit=dev && npm start
+npm ci --omit=dev && node index.js
 ```
 
-## 4. Start
+`Auto-update on startup` runs the pull before that command. If you turn it off,
+use:
 
-**Console → Start**. A healthy start looks like:
-
+```bash
+git pull --ff-only && npm ci --omit=dev && node index.js
 ```
-Logged in as RLRP | Real Life Roleplay#5342
-Registered 11 slash commands in RLRP | Real Life Roleplay🎄 (1580961576800751699)
-```
-
-Then try `/ping`, `/ranks`, and `/syncprefixes` in the server.
 
 ## Updating later
 
-Upload the new `index.js` / `config.js` over the old ones (or re-upload the zip and unarchive), then **Restart**.
+Push to `main`:
 
-Only run one copy of the bot at a time — a local `npm start` plus the Wispbyte copy makes every command answer twice.
+```bash
+git add -A && git commit -m "what changed" && git push
+```
 
-## Notes
+Then **Restart** the server (one click). To make it hands-off, add a
+**Schedule** (sidebar → *Schedules*) that restarts every 6 hours — each restart
+pulls the latest code.
 
-- `/syncprefixes` and the automatic prefix refresh need **Server Members Intent** for a full-server sweep: Developer Portal → Bot → *Privileged Gateway Intents* → **Server Members Intent**. The bot starts fine without it and only sees members it has already met.
-- **Change Nickname** is off for `@everyone`; the bot (and admins) set staff/bot nicknames.
-- If the bot can't rename members: move its role above the staff roles in **Server Settings → Roles** (it is already at the top).
+## Troubleshooting
+
+- **GitHub Unavailable** on the panel: the server's egg isn't GitHub-compatible.
+  Tell me and we'll switch eggs/approach.
+- **Commands answer twice**: a local `npm start` is still running on the Mac.
+  Stop it and keep only the Wispbyte copy.
+- **Token warnings (`Used disallowed intents`)**: the bot starts anyway without
+  Server Members Intent; enable it in the Developer Portal for a full
+  `/syncprefixes` sweep.
+- **Never commit `.env`** — it is git-ignored. Secrets go in Wispbyte's Startup
+  variables only.
