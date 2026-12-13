@@ -70,7 +70,6 @@ const CHANNELS = {
   infractions: '1581207782491955230', // 📉・infractions
   promotions: '1581209360569208832', // 📈・promotions
   staffLogs: '1580998271063564450', // 📝・staff-logs
-  updates: '1581718936842674347', // 📢・updates
 };
 
 // Trial Moderator + Staff roles handed out by the #become-staff button.

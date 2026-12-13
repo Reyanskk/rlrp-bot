@@ -309,12 +309,6 @@ client.once(Events.ClientReady, async (readyClient) => {
   } catch (error) {
     console.error('Failed to restore temp mute timers:', error);
   }
-
-  try {
-    await announceVersionUpdate();
-  } catch (error) {
-    console.warn('Could not post the update announcement:', error.message);
-  }
 });
 
 client.on(Events.GuildCreate, async (guild) => {
@@ -3357,91 +3351,6 @@ function warnContentIntent() {
       'Enable it at https://discord.com/developers/applications/1581324996112945356/bot → Bot → ' +
       'Privileged Gateway Intents → Message Content Intent.',
   );
-}
-
-// ---------------------------------------------------------------------------
-// #updates: announce each newly deployed version once per server.
-// ---------------------------------------------------------------------------
-
-const UPDATE_STATE_FILE = path.join(__dirname, 'data', 'updates.json');
-
-function readUpdateState() {
-  try {
-    return JSON.parse(fs.readFileSync(UPDATE_STATE_FILE, 'utf8')) || {};
-  } catch {
-    return {};
-  }
-}
-
-function saveUpdateState(state) {
-  try {
-    fs.mkdirSync(path.dirname(UPDATE_STATE_FILE), { recursive: true });
-    fs.writeFileSync(UPDATE_STATE_FILE, JSON.stringify(state, null, 2));
-  } catch (error) {
-    console.warn('Could not save the update state:', error.message);
-  }
-}
-
-async function fetchCommitSummary(commit) {
-  if (!commit) return null;
-
-  try {
-    const response = await fetch(
-      `https://api.github.com/repos/Reyanskk/rlrp-bot/commits/${commit}`,
-      { headers: { 'User-Agent': 'rlrp-bot' } },
-    );
-    if (!response.ok) return null;
-    const data = await response.json();
-    return data.commit?.message?.split('\n')[0]?.trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-async function announceVersionUpdate() {
-  if (!CHANNELS.updates) return;
-  if (process.env.SKIP_UPDATE_ANNOUNCE === '1') return;
-
-  const commit = readBuildCommit();
-  const signature = `${BOT_VERSION}:${commit ?? 'nogit'}`;
-  const state = readUpdateState();
-  const summary = await fetchCommitSummary(commit);
-
-  let changed = false;
-
-  for (const guild of client.guilds.cache.values()) {
-    if (state[guild.id] === signature) continue;
-
-    const channel = await getTextChannel(guild, CHANNELS.updates);
-    if (!channel) continue;
-
-    await channel
-      .send({
-        embeds: [
-          {
-            color: 0x57f287,
-            title: '📢 Bot Update',
-            description:
-              summary ||
-              (commit
-                ? `A new build is live — [view the commit](https://github.com/Reyanskk/rlrp-bot/commit/${commit}).`
-                : 'A new build is live.'),
-            fields: [
-              { name: 'Version', value: `v${BOT_VERSION}`, inline: true },
-              { name: 'Commit', value: commit ? `\`${commit}\`` : 'unknown', inline: true },
-            ],
-            timestamp: new Date().toISOString(),
-            footer: { text: 'RLRP | Real Life Roleplay' },
-          },
-        ],
-      })
-      .catch((error) => console.warn(`Could not post the update in ${guild.name}:`, error.message));
-
-    state[guild.id] = signature;
-    changed = true;
-  }
-
-  if (changed) saveUpdateState(state);
 }
 
 async function start() {

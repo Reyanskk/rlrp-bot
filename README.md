@@ -189,11 +189,17 @@ Trident-style shift tracking with the **🟢 On Shift** and **🟡 On Break** ro
 - Active shifts and history are saved to `data/shifts.json`, so restarts keep timers running.
 - `/serverstats` shows open tickets and AFK; shift totals appear in `/shift stats`.
 
-## Updates channel
+## Emergency Hamburg updates
 
-**#📢・updates** sits under the Information category and is read-only for `@everyone` (Staff can still post).
+**#📢・emergency-hamburg** sits under the Information category and is locked — `@everyone` can read it, but only Staff, the bot, and webhooks can post.
 
-Every time a new build starts, the bot posts an update embed there with the version, commit, and that commit's message. It records the last announced build in `data/updates.json`, so restarts and redeploys of the same build don't spam it.
+To mirror the official Emergency Hamburg Discord's announcements into it:
+
+1. In the Emergency Hamburg server, right-click their **announcement** channel → **Follow Channel**.
+2. Choose **RLRP | Real Life Roleplay** as the server and **#📢・emergency-hamburg** as the channel.
+3. Confirm — every announcement they publish is crossposted automatically.
+
+You need **Manage Webhooks** in RLRP to do the follow. If their channel is a normal text channel (not Announcement), someone with access there would need to relay updates manually.
 
 ## Notes
 
