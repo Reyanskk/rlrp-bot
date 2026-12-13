@@ -92,8 +92,8 @@ const TICKETS = {
 
 // Staff shifts.
 const SHIFTS = {
-  onShiftRoleId: '1581700049631449389', // 🟢 On Shift
-  onBreakRoleId: '1581700051627938044', // 🟡 On Break
+  onShiftRoleId: '1580971366671192104', // On Shift
+  onBreakRoleId: '1581012658935562382', // On break
   logChannelId: '1581700054232735906', // 🕐・shift-logs
   managerRoleIds: [
     '1580963848339460136', // Owner
@@ -107,6 +107,7 @@ const SHIFTS = {
 const SSU = {
   channelId: '1581190046437081162', // 📣・staff-sub-announcement
   announceChannelId: '1581699873588387901', // 🎉・ssu-hosted
+  announceRoleId: '1580999348714479779', // Member — pinged when an SSU is hosted
   staffRoleId: '1581205979050283038', // Staff
   ownerRoleId: '1580963848339460136', // Owner
   voteButtonId: 'ssu_vote',
