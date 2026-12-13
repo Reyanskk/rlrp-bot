@@ -910,15 +910,16 @@ async function announceSsuStarted(interaction, state) {
   // Dedicated announcement channel: ping members so they can join the server.
   const announceChannel = await getTextChannel(interaction.guild, SSU.announceChannelId);
   if (announceChannel) {
-    const rolePing = SSU.announceRoleId ? `<@&${SSU.announceRoleId}> ` : '@everyone ';
-    const allowedMentions = SSU.announceRoleId
-      ? { roles: [SSU.announceRoleId] }
-      : { parse: ['everyone'] };
+    const rolePing = SSU.announceRoleId
+      ? `<@&${SSU.announceRoleId}>`
+      : '@everyone';
 
     await announceChannel
       .send({
-        content: `${rolePing}🚀 **SSU is being hosted — Join Up!**`,
-        allowedMentions,
+        content: `A SSU Is Being Hosted, Join Up!\n\n||${rolePing}||`,
+        allowedMentions: SSU.announceRoleId
+          ? { roles: [SSU.announceRoleId] }
+          : { parse: ['everyone'] },
       })
       .catch((error) => console.warn('Could not post the SSU hosted announcement:', error.message));
   }
