@@ -889,40 +889,22 @@ function ssuComponents(state) {
   ];
 }
 
-// Fires once, when the last needed vote lands: pings every voter and the Staff
-// role with a "Join Up!" call to action.
+// Fires once, when the last needed vote lands: posts the join-up message in the
+// SSU announcement channel and pings the Member role.
 async function announceSsuStarted(interaction, state) {
-  const voters = [...state.voters];
-  const header = `<@&${SSU.staffRoleId}> ✅ **${voters.length}/${state.required} votes reached — the server start-up is a GO!** **Join Up!**`;
-  const mentionList = voters.map((id) => `<@${id}>`).join(' ');
-  const withMentions = `${header}\n${mentionList}`;
-  const voteContent = mentionList && withMentions.length <= 1900 ? withMentions : header;
-
-  const voteChannel = interaction.channel;
-  if (voteChannel?.isTextBased()) {
-    await voteChannel.send({
-      content: voteContent,
-      allowedMentions: { users: voters, roles: [SSU.staffRoleId] },
-      reply: { messageReference: interaction.message.id, failIfNotExists: false },
-    });
-  }
-
-  // Dedicated announcement channel: ping members so they can join the server.
   const announceChannel = await getTextChannel(interaction.guild, SSU.announceChannelId);
-  if (announceChannel) {
-    const rolePing = SSU.announceRoleId
-      ? `<@&${SSU.announceRoleId}>`
-      : '@everyone';
+  if (!announceChannel) return;
 
-    await announceChannel
-      .send({
-        content: `A SSU Is Being Hosted, Join Up!\n\n||${rolePing}||`,
-        allowedMentions: SSU.announceRoleId
-          ? { roles: [SSU.announceRoleId] }
-          : { parse: ['everyone'] },
-      })
-      .catch((error) => console.warn('Could not post the SSU hosted announcement:', error.message));
-  }
+  const rolePing = SSU.announceRoleId ? `<@&${SSU.announceRoleId}>` : '@everyone';
+
+  await announceChannel
+    .send({
+      content: `A SSU Is Being Hosted, Join Up!\n\n||${rolePing}||`,
+      allowedMentions: SSU.announceRoleId
+        ? { roles: [SSU.announceRoleId] }
+        : { parse: ['everyone'] },
+    })
+    .catch((error) => console.warn('Could not post the SSU hosted announcement:', error.message));
 }
 
 async function handleSsu(interaction) {
