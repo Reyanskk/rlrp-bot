@@ -29,6 +29,7 @@ Prefix: **`rl!`**. These need the **Message Content Intent** enabled in the Deve
 | Command | What it does |
 | --- | --- |
 | `rl!mute @user [reason]` | adds the Muted role |
+| `rl!tempmute @user 30m [reason]` | muted role that lifts itself (auto-logs the expiry) |
 | `rl!unmute @user` | removes Muted/Timeout and clears any Discord timeout |
 | `rl!warn @user [reason]` | applies the next warning role (1 → 2 → 3) |
 | `rl!clearwarns @user` | removes every warning role |

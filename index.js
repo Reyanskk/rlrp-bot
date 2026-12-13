@@ -263,6 +263,12 @@ client.once(Events.ClientReady, async (readyClient) => {
   } catch (error) {
     console.error('Failed to restore SSU vote timers:', error);
   }
+
+  try {
+    resumeTempMutes();
+  } catch (error) {
+    console.error('Failed to restore temp mute timers:', error);
+  }
 });
 
 client.on(Events.GuildCreate, async (guild) => {
@@ -2331,11 +2337,110 @@ async function handleAutoReply(message) {
 }
 
 // ---------------------------------------------------------------------------
+// Temporary mutes: rl!tempmute @user 30m [reason]
+// ---------------------------------------------------------------------------
+
+const TEMPMUTE_STATE_FILE = path.join(__dirname, 'data', 'tempmutes.json');
+const tempMutes = new Map(); // `${guildId}:${userId}` -> { expiresAt, mutedBy, reason }
+const tempMuteTimers = new Map();
+
+function loadTempMutes() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(TEMPMUTE_STATE_FILE, 'utf8'));
+    for (const [key, state] of Object.entries(raw)) {
+      if (!state || typeof state.expiresAt !== 'number') continue;
+      tempMutes.set(key, {
+        expiresAt: state.expiresAt,
+        mutedBy: state.mutedBy || null,
+        reason: typeof state.reason === 'string' ? state.reason : '',
+      });
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the temp mute state:', error.message);
+    }
+  }
+}
+
+function saveTempMutes() {
+  try {
+    fs.mkdirSync(path.dirname(TEMPMUTE_STATE_FILE), { recursive: true });
+    const plain = {};
+    for (const [key, state] of tempMutes) plain[key] = state;
+    fs.writeFileSync(TEMPMUTE_STATE_FILE, JSON.stringify(plain, null, 2));
+  } catch (error) {
+    console.warn('Could not save the temp mute state:', error.message);
+  }
+}
+
+function clearTempMuteTimer(key) {
+  const timer = tempMuteTimers.get(key);
+  if (timer) clearTimeout(timer);
+  tempMuteTimers.delete(key);
+}
+
+function scheduleTempMute(key, state) {
+  clearTempMuteTimer(key);
+  const delay = Math.max(0, state.expiresAt - Date.now());
+  const timer = setTimeout(
+    () => endTempMute(key).catch((error) => console.error('Temp mute expiry failed:', error)),
+    Math.min(delay, 2 ** 31 - 1),
+  );
+  tempMuteTimers.set(key, timer);
+}
+
+async function endTempMute(key) {
+  const state = tempMutes.get(key);
+  if (!state) return;
+
+  tempMutes.delete(key);
+  saveTempMutes();
+  clearTempMuteTimer(key);
+
+  const [guildId, userId] = key.split(':');
+  const guild = client?.guilds?.cache?.get(guildId);
+  if (!guild) return;
+
+  const roleId = modRoleId('muted');
+  const role = roleId ? guild.roles.cache.get(roleId) : null;
+  const member = await guild.members.fetch(userId).catch(() => null);
+
+  if (member && role && member.roles.cache.has(role.id)) {
+    await member.roles.remove(role, 'Temporary mute expired').catch(() => {});
+  }
+
+  const channel = await getTextChannel(guild, CHANNELS.infractions);
+  if (channel) {
+    await channel
+      .send({
+        embeds: [
+          {
+            color: 0x57f287,
+            title: 'Temp Mute Expired',
+            description: `<@${userId}> — mute lifted automatically.`,
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      })
+      .catch(() => {});
+  }
+}
+
+function resumeTempMutes() {
+  for (const [key, state] of tempMutes) {
+    scheduleTempMute(key, state);
+  }
+}
+
+loadTempMutes();
+
+// ---------------------------------------------------------------------------
 // Prefix moderation commands: rl!mute @user, rl!warn @user, rl!kick, ...
 // ---------------------------------------------------------------------------
 
 const MOD_PREFIX_COMMANDS = [
   'mute',
+  'tempmute',
   'unmute',
   'warn',
   'clearwarns',
@@ -2355,6 +2460,14 @@ function parseDuration(value) {
   if (!match) return null;
   const factor = { s: 1000, m: 60000, h: 3600000, d: 86400000 }[match[2].toLowerCase()];
   return Number(match[1]) * factor;
+}
+
+function formatDurationMs(ms) {
+  const minutes = Math.max(1, Math.round(ms / 60000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
 
 function modRoleId(typeValue) {
@@ -2420,6 +2533,7 @@ async function handlePrefixCommand(message) {
       [
         '**Moderation commands**',
         '`rl!mute @user [reason]` — add the Muted role',
+        '`rl!tempmute @user 30m [reason]` — mute that lifts itself',
         '`rl!unmute @user` — remove Muted/Timeout',
         '`rl!warn @user [reason]` — next warning level (1 → 3)',
         '`rl!clearwarns @user` — remove every warning role',
@@ -2548,12 +2662,51 @@ async function handlePrefixCommand(message) {
       .join(' ')
       .trim() || 'No reason provided';
 
+  if (command === 'tempmute') {
+    const durationToken = args.find((arg) => parseDuration(arg));
+    if (!durationToken) {
+      return reply('Give a duration — e.g. `rl!tempmute @user 30m spamming`.');
+    }
+
+    const duration = Math.min(parseDuration(durationToken), 28 * 86400000);
+    const role = guild.roles.cache.get(modRoleId('muted'));
+    if (!role) return reply('The **Muted** role is missing from the server.');
+
+    await target.roles.add(role, `Temp mute by ${message.author.tag}: ${reason}`).catch(() => {});
+
+    const key = `${guild.id}:${target.id}`;
+    const state = {
+      expiresAt: Date.now() + duration,
+      mutedBy: message.author.id,
+      reason,
+    };
+    tempMutes.set(key, state);
+    saveTempMutes();
+    scheduleTempMute(key, state);
+
+    const label = formatDurationMs(duration);
+    await postModerationLog(guild, {
+      action: 'Temp mute',
+      target: `<@${target.id}> (${target.user.tag})`,
+      moderator: `<@${message.author.id}>`,
+      reason: `${reason} — ${label}`,
+    });
+
+    return reply(`🔇 **${target.user.tag}** muted for **${label}** — ${reason}`);
+  }
+
   if (command === 'mute') {
     const role = guild.roles.cache.get(modRoleId('muted'));
     if (!role) return reply('The **Muted** role is missing from the server.');
 
+    const key = `${guild.id}:${target.id}`;
+    if (tempMutes.delete(key)) {
+      saveTempMutes();
+      clearTempMuteTimer(key);
+    }
+
     if (target.roles.cache.has(role.id)) {
-      return reply(`**${target.user.tag}** is already muted.`);
+      return reply(`**${target.user.tag}** is already muted — now permanent.`);
     }
 
     await target.roles.add(role, `Mute by ${message.author.tag}: ${reason}`);
@@ -2571,6 +2724,12 @@ async function handlePrefixCommand(message) {
     const held = ids
       .map((id) => guild.roles.cache.get(id))
       .filter((role) => role && target.roles.cache.has(role.id));
+
+    const key = `${guild.id}:${target.id}`;
+    if (tempMutes.delete(key)) {
+      saveTempMutes();
+      clearTempMuteTimer(key);
+    }
 
     await target.timeout(null, `Unmute by ${message.author.tag}`).catch(() => {});
 
