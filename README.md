@@ -134,6 +134,15 @@ Each staff rank puts a short prefix in front of the member's nickname, e.g. `[SA
 
 The **#become-staff** channel has a **Become Staff** button. Clicking it adds the **Staff** and **Trial Moderator** roles instantly and logs the click in **#staff-logs**.
 
+## Auto-replies
+
+When someone posts a message that is just **`code`** (case doesn't matter, `code?` / `Code!` work too), the bot replies with the Emergency Hamburg private server code:
+
+> 🚨 **Emergency Hamburg private server code:** `rd0ev5ei`
+> Jump in and join the crew!
+
+Limited to one reply per channel every 10 seconds. Edit the trigger or the text in `config.js` → `AUTO_REPLIES`.
+
 ## Notes
 
 - Your invite link uses `permissions=8`, which is **Administrator** — the bot gets every permission. You can regenerate the link with only the permissions you need later.

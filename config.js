@@ -54,6 +54,17 @@ const PROMOTION_MANAGER_ROLE_IDS = [
 // Prefix used for text moderation commands (rl!mute @user, rl!warn @user, ...)
 const PREFIX = 'rl!';
 
+// Messages that are just one of these words get an instant reply.
+// Matching ignores case and trailing punctuation, so "code", "Code?" and
+// "CODE!" all trigger.
+const AUTO_REPLIES = [
+  {
+    trigger: 'code',
+    message:
+      '🚨 **Emergency Hamburg private server code:** `rd0ev5ei`\nJump in and join the crew!',
+  },
+];
+
 // Channels where public records are posted.
 const CHANNELS = {
   infractions: '1581207782491955230', // 📉・infractions
@@ -84,4 +95,5 @@ module.exports = {
   STAFF_APPLY_BUTTON_ID,
   SSU,
   PREFIX,
+  AUTO_REPLIES,
 };

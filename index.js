@@ -23,6 +23,7 @@ const {
   STAFF_APPLY_BUTTON_ID,
   SSU,
   PREFIX,
+  AUTO_REPLIES,
 } = require('./config');
 const { version: BOT_VERSION } = require('./package.json');
 
@@ -388,8 +389,11 @@ client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
   syncRankPrefix(newMember, 'Staff roles changed').catch(() => {});
 });
 
-// Text moderation commands (rl!mute, rl!warn, ...).
+// Text moderation commands (rl!mute, rl!warn, ...) and simple auto-replies.
 client.on(Events.MessageCreate, (message) => {
+  handleAutoReply(message).catch((error) =>
+    console.error('Auto-reply failed:', error),
+  );
   handlePrefixCommand(message).catch((error) =>
     console.error('Prefix command failed:', error),
   );
@@ -1636,6 +1640,40 @@ async function showVersion(interaction) {
     ],
     ephemeral: true,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Auto-replies: a message that is just "code" gets the private server code.
+// ---------------------------------------------------------------------------
+
+const autoReplyCooldowns = new Map();
+const AUTO_REPLY_COOLDOWN_MS = 10_000;
+
+function normaliseTrigger(content) {
+  return String(content || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[!?.,]+$/g, '')
+    .trim();
+}
+
+async function handleAutoReply(message) {
+  if (!message.guild || message.author.bot) return;
+  if (typeof message.content !== 'string' || !message.content.trim()) return;
+
+  const text = normaliseTrigger(message.content);
+  const entry = AUTO_REPLIES.find((reply) => reply.trigger === text);
+  if (!entry) return;
+
+  // One reply per channel every 10 seconds, so spamming "code" can't flood it.
+  const key = `${message.channelId}:${entry.trigger}`;
+  const now = Date.now();
+  if ((autoReplyCooldowns.get(key) ?? 0) > now) return;
+  autoReplyCooldowns.set(key, now + AUTO_REPLY_COOLDOWN_MS);
+
+  await message
+    .reply({ content: entry.message, allowedMentions: { repliedUser: true } })
+    .catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
