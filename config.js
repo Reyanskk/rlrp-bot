@@ -39,6 +39,7 @@ const PROMOTION_LADDER = [
   { name: 'Junior Administrator', roleId: '1581412624103374848', prefix: 'JA' },
   { name: 'Administrator', roleId: '1580963549927309413', prefix: 'ADM' },
   { name: 'Senior Administrator', roleId: '1581412232950972550', prefix: 'SA' },
+  { name: 'Head Administrator', roleId: '1582007097695019123', prefix: 'HA' },
   { name: 'Community Manager', roleId: '1580963748469018714', prefix: 'CM' },
   { name: 'Developer', roleId: '1580980326157783171', prefix: 'DEV' },
   { name: 'Owner', roleId: '1580963848339460136', prefix: 'OWN' },
@@ -49,6 +50,14 @@ const PROMOTION_MANAGER_ROLE_IDS = [
   '1580963748469018714', // Community Manager
   '1580980326157783171', // Developer
   '1580963848339460136', // Owner
+];
+
+// Only these ranks can run the rl! text moderation commands.
+const MOD_PREFIX_ROLE_IDS = [
+  '1580963848339460136', // Owner
+  '1580980326157783171', // Developer
+  '1580963748469018714', // Community Manager
+  '1582007097695019123', // Head Administrator
 ];
 
 // Prefix used for text moderation commands (rl!mute @user, rl!warn @user, ...)
@@ -119,6 +128,7 @@ module.exports = {
   STAFF_ROLE_KEYWORDS,
   PROMOTION_LADDER,
   PROMOTION_MANAGER_ROLE_IDS,
+  MOD_PREFIX_ROLE_IDS,
   CHANNELS,
   STAFF_APPLY_ROLE_IDS,
   STAFF_APPLY_BUTTON_ID,

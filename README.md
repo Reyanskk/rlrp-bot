@@ -42,7 +42,7 @@ Prefix: **`rl!`**. These need the **Message Content Intent** enabled in the Deve
 | `rl!lock` / `rl!unlock` | blocks or allows @everyone from chatting in the channel |
 | `rl!help` | lists these commands |
 
-Every action is posted to **#infractions** with the moderator and reason. Staff-only (`/infract` permissions), and the target must sit below the bot's highest role.
+Every action is posted to **#infractions** with the moderator and reason. Only **Owner**, **Developer**, **Community Manager** and **Head Administrator** can use `rl!`, and the target must sit below the bot's highest role.
 
 > Role commands only work for roles **below the bot's highest role**. Keeping the bot's role near the top of the role list avoids surprises.
 
@@ -91,7 +91,7 @@ Slash commands are registered per server: the bot registers them for every serve
 
 Ladder, bottom → top:
 
-`Trial Moderator → Junior Moderator → Moderator → Senior Moderator → Head Moderator → Junior Administrator → Administrator → Senior Administrator → Community Manager → Developer → Owner`
+`Trial Moderator → Junior Moderator → Moderator → Senior Moderator → Head Moderator → Junior Administrator → Administrator → Senior Administrator → Head Administrator → Community Manager → Developer → Owner`
 
 - `/promote` adds the next rank and removes the old one; `/demote` goes one step down; `/setrank` jumps to any rank.
 - `/demote` from **Trial Moderator** removes the staff rank entirely.
@@ -113,6 +113,7 @@ Each staff rank puts a short prefix in front of the member's nickname, e.g. `[SA
 | Junior Administrator | `JA` |
 | Administrator | `ADM` |
 | Senior Administrator | `SA` |
+| Head Administrator | `HA` |
 | Community Manager | `CM` |
 | Developer | `DEV` |
 | Owner | `OWN` |

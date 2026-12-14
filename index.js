@@ -25,6 +25,7 @@ const {
   STAFF_ROLE_KEYWORDS,
   PROMOTION_LADDER,
   PROMOTION_MANAGER_ROLE_IDS,
+  MOD_PREFIX_ROLE_IDS,
   CHANNELS,
   STAFF_APPLY_ROLE_IDS,
   STAFF_APPLY_BUTTON_ID,
@@ -1157,6 +1158,13 @@ function isStaffMember(member) {
   return member.roles.cache.some((role) =>
     STAFF_ROLE_KEYWORDS.some((keyword) => role.name.toLowerCase().includes(keyword)),
   );
+}
+
+// rl! commands are limited to the top staff ranks.
+function canUsePrefixCommands(member) {
+  if (!member || !member.roles) return false;
+  if (member.guild?.ownerId === member.id) return true;
+  return MOD_PREFIX_ROLE_IDS.some((roleId) => member.roles.cache.has(roleId));
 }
 
 function resolveInfractionRole(guild, type) {
@@ -2993,8 +3001,10 @@ async function handlePrefixCommand(message) {
   const reply = (content) =>
     message.reply({ content, allowedMentions: { repliedUser: false } }).catch(() => {});
 
-  if (!isStaffMember(message.member)) {
-    return reply('Only staff can use moderation commands.');
+  if (!canUsePrefixCommands(message.member)) {
+    return reply(
+      'Only the **Owner**, **Developer**, **Community Manager** and **Head Administrator** can use moderation commands.',
+    );
   }
 
   const guild = message.guild;
