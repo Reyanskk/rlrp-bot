@@ -1436,7 +1436,10 @@ async function announceSsuStarted(interaction, state) {
 
   await announceChannel
     .send({
-      content: `A SSU Is Being Hosted, Join Up!\n\n||${rolePing}||`,
+      // The ping stays in the message content — mentions inside embeds do not
+      // notify. The hosted message itself is an embed.
+      content: `||${rolePing}||`,
+      embeds: [textEmbed('A SSU Is Being Hosted, Join Up!')],
       allowedMentions: SSU.announceRoleId
         ? { roles: [SSU.announceRoleId] }
         : { parse: ['everyone'] },
