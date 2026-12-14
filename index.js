@@ -222,12 +222,6 @@ const commands = [
         .setDescription('Request a leave of absence')
         .addStringOption((option) =>
           option
-            .setName('start')
-            .setDescription('First day — YYYY-MM-DD (defaults to today)')
-            .setMaxLength(10),
-        )
-        .addStringOption((option) =>
-          option
             .setName('end')
             .setDescription('Last day — YYYY-MM-DD')
             .setRequired(true)
@@ -239,6 +233,12 @@ const commands = [
             .setDescription('Why you need the leave')
             .setRequired(true)
             .setMaxLength(400),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('start')
+            .setDescription('First day — YYYY-MM-DD (defaults to today)')
+            .setMaxLength(10),
         ),
     )
     .addSubcommand((sub) => sub.setName('status').setDescription('Show your current or pending LOA'))
