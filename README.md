@@ -21,6 +21,10 @@ A small starter bot built with [discord.js](https://discord.js.org/), for applic
 
 - `/ticketpanel` — post the **Create Ticket** panel (Owner / Developer / Community Manager / Head Moderator)
 - `/serverstats` — member, human/bot, staff, open ticket, and AFK counts
+- `/loa request start:<date> end:<date> reason:<why>` — request a Leave of Absence *(staff)*. Managers get **Approve / Deny** buttons in **#loa-request**
+- `/loa status` / `/loa cancel` — check or cancel your LOA
+- `/quota view [user]` — weekly shift target, shift time, infractions, promotions, and demotions *(staff; managers can check anyone)*
+- `/quota set hours:<n>` — change the weekly shift-hours target *(Owner / Developer / Community Manager / Head Administrator)*
 
 ### Text moderation commands
 
@@ -135,9 +139,14 @@ Each staff rank puts a short prefix in front of the member's nickname, e.g. `[SA
 
 > Administrator roles (and Discord's server owner) always bypass permission checks, so they can still rename themselves.
 
-## Staff application button
+## Staff applications
 
-The **#become-staff** channel has a **Become Staff** button. Clicking it adds the **Staff** and **Trial Moderator** roles instantly and logs the click in **#staff-logs**.
+The **#become-staff** channel has a **Become Staff** button. Clicking it opens an application form (age, timezone, experience, why you want the role, availability) instead of handing out roles instantly.
+
+- Submissions are posted in **📋・staff-applications**, visible only to **Owner**, **Developer**, **Community Manager**, and **Head Administrator**.
+- Managers press **Accept** (adds **Staff** + **Trial Moderator**, sets the `[TM]` prefix, DMs the applicant) or **Deny** (asks for a reason, DMs it to the applicant).
+- A denied applicant can reapply after **7 days**; one pending application per member.
+- Every decision is logged to **#staff-logs**; state is saved to `data/applications.json`.
 
 ## Auto-replies
 
@@ -178,9 +187,9 @@ Trident-style shift tracking with the **🟢 On Shift** and **🟡 On Break** ro
 
 | Command | What it does |
 | --- | --- |
-| `/shift manage` | private panel with **Start shift**, **Break / End break**, **End shift** |
-| `/shift active` | who is on shift right now, their timer, and break state |
-| `/shift leaderboard` | top 10 staff by total shift time (all time) |
+| `/shift manage` | private panel with **Start shift**, **Break / End break**, **End shift** *(staff)* |
+| `/shift active` | who is on shift right now, their timer, and break state *(staff)* |
+| `/shift leaderboard` | top 10 staff by total shift time (all time) *(staff)* |
 | `/shift stats [user]` | total time, finished shifts, current status |
 | `/shift admin user action:<start/break/end>` | manage somebody else's shift (Owner / Developer / Community Manager / Head Moderator) |
 
@@ -189,6 +198,27 @@ Trident-style shift tracking with the **🟢 On Shift** and **🟡 On Break** ro
 - Every start, break on/off, and end is logged to **🕐・shift-logs** with the duration.
 - Active shifts and history are saved to `data/shifts.json`, so restarts keep timers running.
 - `/serverstats` shows open tickets and AFK; shift totals appear in `/shift stats`.
+- Staff on an approved LOA can't clock in until it ends.
+
+## Leave of Absence
+
+1. A staff member runs `/loa request end:2026-12-27 reason:...` (dates use `YYYY-MM-DD`; `start` defaults to today).
+2. The request is posted in **#🟥・loa-request** with **Approve / Deny** buttons.
+3. Approving adds the **On LOA** role, ends any active shift, and DMs the member; denying asks for a reason and DMs it.
+4. The role is removed automatically at the end date, and the member gets a "welcome back" DM. `/loa cancel` ends it early.
+
+LOAs can be up to 180 days. Requests and active leaves are saved to `data/loa.json`, so restarts keep them.
+
+## Weekly quota
+
+`/quota` shows the current week (Monday 00:00 UTC → Sunday) for a staff member:
+
+- shift time vs. the weekly target (default **3h**, set with `/quota set hours:<n>`)
+- shifts completed
+- infractions issued (`/infract` and `rl!mute`/`warn`/`timeout`/`kick`/`ban`)
+- promotions and demotions handled
+
+Managers can check anyone with `/quota view user:@member`; everyone can check their own. Activity is stored in `data/activity.json` (last 120 days), the target in `data/quotas.json`.
 
 ## Emergency Hamburg updates
 

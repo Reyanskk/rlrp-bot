@@ -60,6 +60,32 @@ const MOD_PREFIX_ROLE_IDS = [
   '1582007097695019123', // Head Administrator
 ];
 
+// Leave of Absence (/loa). Requests are posted in #loa-request and decided by
+// the four manager ranks.
+const LOA = {
+  roleId: '1581199918947639397', // On LOA
+  requestChannelId: '1581199467854696531', // 🟥・loa-request
+  logChannelId: '1580998271063564450', // 📝・ownership-logs
+  managerRoleIds: MOD_PREFIX_ROLE_IDS,
+  maxDays: 180,
+};
+
+// Staff applications. The #become-staff button opens a form, and submissions
+// land in the managers-only review channel.
+const STAFF_APPLICATIONS = {
+  reviewChannelId: '1582010011134066768', // 📋・staff-applications
+  managerRoleIds: MOD_PREFIX_ROLE_IDS,
+  cooldownDays: 7,
+};
+
+// Weekly staff quotas (/quota).
+const QUOTAS = {
+  managerRoleIds: MOD_PREFIX_ROLE_IDS,
+  defaultWeeklyHours: 3,
+  minWeeklyHours: 1,
+  maxWeeklyHours: 40,
+};
+
 // Prefix used for text moderation commands (rl!mute @user, rl!warn @user, ...)
 const PREFIX = 'rl!';
 
@@ -129,6 +155,9 @@ module.exports = {
   PROMOTION_LADDER,
   PROMOTION_MANAGER_ROLE_IDS,
   MOD_PREFIX_ROLE_IDS,
+  LOA,
+  STAFF_APPLICATIONS,
+  QUOTAS,
   CHANNELS,
   STAFF_APPLY_ROLE_IDS,
   STAFF_APPLY_BUTTON_ID,

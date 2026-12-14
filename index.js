@@ -26,6 +26,9 @@ const {
   PROMOTION_LADDER,
   PROMOTION_MANAGER_ROLE_IDS,
   MOD_PREFIX_ROLE_IDS,
+  LOA,
+  STAFF_APPLICATIONS,
+  QUOTAS,
   CHANNELS,
   STAFF_APPLY_ROLE_IDS,
   STAFF_APPLY_BUTTON_ID,
@@ -210,6 +213,60 @@ const commands = [
             ),
         ),
     ),
+  new SlashCommandBuilder()
+    .setName('loa')
+    .setDescription('Request or check a Leave of Absence')
+    .addSubcommand((sub) =>
+      sub
+        .setName('request')
+        .setDescription('Request a leave of absence')
+        .addStringOption((option) =>
+          option
+            .setName('start')
+            .setDescription('First day — YYYY-MM-DD (defaults to today)')
+            .setMaxLength(10),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('end')
+            .setDescription('Last day — YYYY-MM-DD')
+            .setRequired(true)
+            .setMaxLength(10),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('reason')
+            .setDescription('Why you need the leave')
+            .setRequired(true)
+            .setMaxLength(400),
+        ),
+    )
+    .addSubcommand((sub) => sub.setName('status').setDescription('Show your current or pending LOA'))
+    .addSubcommand((sub) => sub.setName('cancel').setDescription('Cancel your pending or active LOA')),
+  new SlashCommandBuilder()
+    .setName('quota')
+    .setDescription('Weekly staff activity and quota progress')
+    .addSubcommand((sub) =>
+      sub
+        .setName('view')
+        .setDescription('Show quota progress')
+        .addUserOption((option) =>
+          option.setName('user').setDescription('Whose quota to view (managers can check anyone)'),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('set')
+        .setDescription('Set the weekly shift-hours target (managers)')
+        .addIntegerOption((option) =>
+          option
+            .setName('hours')
+            .setDescription('Weekly shift-hours target')
+            .setRequired(true)
+            .setMinValue(QUOTAS.minWeeklyHours)
+            .setMaxValue(QUOTAS.maxWeeklyHours),
+        ),
+    ),
 ].map((command) => command.toJSON());
 
 let client;
@@ -310,6 +367,12 @@ client.once(Events.ClientReady, async (readyClient) => {
   } catch (error) {
     console.error('Failed to restore temp mute timers:', error);
   }
+
+  try {
+    await sweepLoa();
+  } catch (error) {
+    console.error('Failed to expire finished LOAs:', error);
+  }
 });
 
 client.on(Events.GuildCreate, async (guild) => {
@@ -352,6 +415,22 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .catch(() => {});
       return;
     }
+    if (interaction.customId.startsWith('loa_approve_')) {
+      await handleLoaDecision(interaction, 'approve');
+      return;
+    }
+    if (interaction.customId.startsWith('loa_deny_')) {
+      await handleLoaDecision(interaction, 'deny');
+      return;
+    }
+    if (interaction.customId.startsWith('apply_accept_')) {
+      await handleApplicationDecision(interaction, 'accept');
+      return;
+    }
+    if (interaction.customId.startsWith('apply_deny_')) {
+      await handleApplicationDecision(interaction, 'deny');
+      return;
+    }
     if (interaction.customId.startsWith('shift_')) {
       await handleShiftButton(interaction);
       return;
@@ -362,6 +441,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (interaction.isModalSubmit()) {
     if (interaction.customId === 'ticket_modal') {
       await handleTicketModal(interaction);
+    }
+    if (interaction.customId === 'staff_apply_modal') {
+      await handleStaffApplicationSubmit(interaction);
+    }
+    if (interaction.customId.startsWith('apply_deny_modal_')) {
+      await handleApplicationDenySubmit(interaction);
+    }
+    if (interaction.customId.startsWith('loa_deny_modal_')) {
+      await handleLoaDenySubmit(interaction);
     }
     return;
   }
@@ -404,7 +492,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
             '`/ticketpanel` — post the Create Ticket panel (Manage Channels)',
             '`/serverstats` — member, staff, ticket, and AFK counts',
             '`/shift manage` — clock in, take a break, or clock out',
-            '`/shift active` / `leaderboard` / `stats` — shift tracking',
+            '`/shift active` / `leaderboard` / `stats` — shift tracking (active and leaderboard are staff-only)',
+            '`/loa request|status|cancel` — Leave of Absence (staff)',
+            '`/quota view [user]` — weekly shift and activity quota (staff)',
             '`/version` — show the bot version, commit, and uptime',
           ].join('\n'),
           ephemeral: true,
@@ -475,6 +565,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       case 'shift':
         await handleShiftCommand(interaction);
+        break;
+
+      case 'loa':
+        await handleLoaCommand(interaction);
+        break;
+
+      case 'quota':
+        await handleQuotaCommand(interaction);
         break;
 
       default:
@@ -592,6 +690,145 @@ async function syncRankPrefix(member, reason) {
   return applyNicknamePrefix(member, prefix, reason);
 }
 
+// ---------------------------------------------------------------------------
+// Staff applications: Become Staff button -> form -> managers Accept/Deny.
+// ---------------------------------------------------------------------------
+
+const APPLICATION_STATE_FILE = path.join(__dirname, 'data', 'applications.json');
+const applicationState = { counter: 0, applications: {} };
+
+function loadApplications() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(APPLICATION_STATE_FILE, 'utf8'));
+    applicationState.counter = Number(raw.counter) || 0;
+    applicationState.applications =
+      raw.applications && typeof raw.applications === 'object' ? raw.applications : {};
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the application state:', error.message);
+    }
+  }
+}
+
+function saveApplications() {
+  try {
+    fs.mkdirSync(path.dirname(APPLICATION_STATE_FILE), { recursive: true });
+    fs.writeFileSync(APPLICATION_STATE_FILE, JSON.stringify(applicationState, null, 2));
+  } catch (error) {
+    console.warn('Could not save the application state:', error.message);
+  }
+}
+
+function canManageApplications(member, guild) {
+  return hasAnyRole(member, guild, STAFF_APPLICATIONS.managerRoleIds);
+}
+
+function isAlreadyStaff(member) {
+  if (!member) return false;
+  if (member.roles.cache.some((role) => STAFF_APPLY_ROLE_IDS.includes(role.id))) return true;
+  return PROMOTION_LADDER.some((rank) => member.roles.cache.has(rank.roleId));
+}
+
+function latestApplication(guildId, userId, status) {
+  return (
+    Object.values(applicationState.applications)
+      .filter(
+        (app) =>
+          app.guildId === guildId &&
+          app.userId === userId &&
+          (!status || app.status === status),
+      )
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0] ?? null
+  );
+}
+
+function applicationCooldownRemaining(guildId, userId) {
+  const denied = latestApplication(guildId, userId, 'denied');
+  if (!denied) return 0;
+  const until =
+    new Date(denied.decidedAt || denied.createdAt).getTime() +
+    STAFF_APPLICATIONS.cooldownDays * 86400000;
+  return Math.max(0, until - Date.now());
+}
+
+function applicationEmbed(app) {
+  const answers = app.answers;
+  const status =
+    app.status === 'accepted'
+      ? `✅ Accepted by <@${app.decidedBy}>`
+      : app.status === 'denied'
+        ? `❌ Denied by <@${app.decidedBy}>${app.reason ? ` — ${app.reason}` : ''}`
+        : '🕓 Waiting for a manager';
+
+  return {
+    color:
+      app.status === 'accepted' ? 0x57f287 : app.status === 'denied' ? 0xed4245 : 0xfee75c,
+    title: `Staff Application #${String(app.id).padStart(4, '0')} — ${app.tag}`,
+    description: `<@${app.userId}> applied for the staff team.`,
+    fields: [
+      { name: 'Age', value: answers.age, inline: true },
+      { name: 'Timezone / country', value: answers.timezone, inline: true },
+      { name: 'Availability', value: answers.availability, inline: true },
+      { name: 'Previous staff experience', value: answers.experience },
+      { name: 'Why should we pick you?', value: answers.why },
+      {
+        name: 'Account created',
+        value: `<t:${Math.floor(new Date(app.accountCreated).getTime() / 1000)}:D>`,
+        inline: true,
+      },
+      { name: 'Status', value: status },
+    ],
+    timestamp: app.createdAt,
+  };
+}
+
+function applicationButtons(app) {
+  if (app.status !== 'pending') return [];
+  return [
+    {
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: 3,
+          custom_id: `apply_accept_${app.id}`,
+          label: 'Accept',
+          emoji: { name: '✅' },
+        },
+        {
+          type: 2,
+          style: 4,
+          custom_id: `apply_deny_${app.id}`,
+          label: 'Deny',
+          emoji: { name: '❌' },
+        },
+      ],
+    },
+  ];
+}
+
+async function logApplication(guild, app, decision) {
+  const channel = await getTextChannel(guild, CHANNELS.staffLogs);
+  if (!channel) return;
+
+  await channel
+    .send({
+      embeds: [
+        {
+          color: decision === 'accepted' ? 0x57f287 : 0xed4245,
+          title: `Staff Application ${decision === 'accepted' ? 'Accepted' : 'Denied'}`,
+          description: `<@${app.userId}> (${app.tag}) — application #${String(app.id).padStart(4, '0')}`,
+          fields: [
+            { name: 'Decision by', value: `<@${app.decidedBy}>`, inline: true },
+            ...(app.reason ? [{ name: 'Reason', value: app.reason }] : []),
+          ],
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    })
+    .catch((error) => console.warn('Could not log the application:', error.message));
+}
+
 async function handleBecomeStaff(interaction) {
   const guild = interaction.guild;
   const member = interaction.member;
@@ -603,25 +840,227 @@ async function handleBecomeStaff(interaction) {
     });
   }
 
-  const roles = STAFF_APPLY_ROLE_IDS.map((roleId) => guild.roles.cache.get(roleId)).filter(
-    Boolean,
+  if (isAlreadyStaff(member)) {
+    return interaction.reply({
+      content: 'You are already on the staff team.',
+      ephemeral: true,
+    });
+  }
+
+  if (latestApplication(guild.id, interaction.user.id, 'pending')) {
+    return interaction.reply({
+      content: 'You already have an application waiting for review.',
+      ephemeral: true,
+    });
+  }
+
+  const cooldown = applicationCooldownRemaining(guild.id, interaction.user.id);
+  if (cooldown > 0) {
+    return interaction.reply({
+      content: `Your last application was denied. You can apply again <t:${Math.floor(
+        (Date.now() + cooldown) / 1000,
+      )}:R>.`,
+      ephemeral: true,
+    });
+  }
+
+  const modal = new ModalBuilder().setCustomId('staff_apply_modal').setTitle('Staff Application');
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId('apply_age')
+        .setLabel('Age')
+        .setStyle(TextInputStyle.Short)
+        .setMaxLength(3)
+        .setRequired(true),
+    ),
+    new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId('apply_timezone')
+        .setLabel('Timezone / country')
+        .setStyle(TextInputStyle.Short)
+        .setMaxLength(50)
+        .setRequired(true),
+    ),
+    new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId('apply_experience')
+        .setLabel('Previous staff experience')
+        .setStyle(TextInputStyle.Paragraph)
+        .setMaxLength(700)
+        .setRequired(true),
+    ),
+    new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId('apply_why')
+        .setLabel('Why should we pick you?')
+        .setStyle(TextInputStyle.Paragraph)
+        .setMaxLength(700)
+        .setRequired(true),
+    ),
+    new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId('apply_availability')
+        .setLabel('Weekly availability')
+        .setStyle(TextInputStyle.Short)
+        .setMaxLength(100)
+        .setRequired(true),
+    ),
   );
+
+  return interaction.showModal(modal);
+}
+
+async function handleStaffApplicationSubmit(interaction) {
+  const guild = interaction.guild;
+  const member = interaction.member;
+  if (!guild) return;
+
+  if (isAlreadyStaff(member)) {
+    return interaction.reply({ content: 'You are already on the staff team.', ephemeral: true });
+  }
+
+  if (latestApplication(guild.id, interaction.user.id, 'pending')) {
+    return interaction.reply({
+      content: 'You already have an application waiting for review.',
+      ephemeral: true,
+    });
+  }
+
+  const cooldown = applicationCooldownRemaining(guild.id, interaction.user.id);
+  if (cooldown > 0) {
+    return interaction.reply({
+      content: `You can apply again <t:${Math.floor((Date.now() + cooldown) / 1000)}:R>.`,
+      ephemeral: true,
+    });
+  }
+
+  const channel = await getTextChannel(guild, STAFF_APPLICATIONS.reviewChannelId);
+  if (!channel) {
+    return interaction.reply({
+      content:
+        'The application review channel is missing. An admin needs to check `STAFF_APPLICATIONS.reviewChannelId` in config.js.',
+      ephemeral: true,
+    });
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const app = {
+    id: applicationState.counter + 1,
+    guildId: guild.id,
+    userId: interaction.user.id,
+    tag: interaction.user.tag,
+    answers: {
+      age: interaction.fields.getTextInputValue('apply_age').trim(),
+      timezone: interaction.fields.getTextInputValue('apply_timezone').trim(),
+      experience: interaction.fields.getTextInputValue('apply_experience').trim(),
+      why: interaction.fields.getTextInputValue('apply_why').trim(),
+      availability: interaction.fields.getTextInputValue('apply_availability').trim(),
+    },
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+    accountCreated: interaction.user.createdAt.toISOString(),
+    decidedBy: null,
+    decidedAt: null,
+    reason: null,
+    messageId: null,
+    channelId: channel.id,
+  };
+
+  const message = await channel
+    .send({ embeds: [applicationEmbed(app)], components: applicationButtons(app) })
+    .catch((error) => {
+      console.error('Failed to post the staff application:', error);
+      return null;
+    });
+
+  if (!message) {
+    return interaction.editReply({
+      content: 'I couldn’t post your application. Ping an admin.',
+    });
+  }
+
+  app.messageId = message.id;
+  applicationState.counter = app.id;
+  applicationState.applications[app.id] = app;
+  saveApplications();
+
+  return interaction.editReply({
+    content: '✅ Application submitted — the managers will review it shortly.',
+  });
+}
+
+async function handleApplicationDecision(interaction, action) {
+  if (!canManageApplications(interaction.member, interaction.guild)) {
+    return interaction.reply({
+      content:
+        'Only the **Owner**, **Developer**, **Community Manager** and **Head Administrator** can review applications.',
+      ephemeral: true,
+    });
+  }
+
+  const id = interaction.customId.split('_').pop();
+  const app = applicationState.applications[id];
+
+  if (!app || app.guildId !== interaction.guild.id) {
+    return interaction.reply({
+      content: 'This application is no longer available.',
+      ephemeral: true,
+    });
+  }
+
+  if (app.status !== 'pending') {
+    return interaction.reply({
+      content: `This application was already ${app.status}.`,
+      ephemeral: true,
+    });
+  }
+
+  if (action === 'deny') {
+    const modal = new ModalBuilder()
+      .setCustomId(`apply_deny_modal_${id}`)
+      .setTitle('Deny Staff Application');
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('deny_reason')
+          .setLabel('Reason (sent to the applicant)')
+          .setStyle(TextInputStyle.Paragraph)
+          .setMaxLength(500)
+          .setRequired(true),
+      ),
+    );
+    return interaction.showModal(modal);
+  }
+
+  const member = await interaction.guild.members.fetch(app.userId).catch(() => null);
+  if (!member) {
+    return interaction.reply({
+      content: 'That member is no longer in the server.',
+      ephemeral: true,
+    });
+  }
+
+  if (isAlreadyStaff(member)) {
+    return interaction.reply({
+      content: 'That member is already on the staff team.',
+      ephemeral: true,
+    });
+  }
+
+  const roles = STAFF_APPLY_ROLE_IDS.map((roleId) =>
+    interaction.guild.roles.cache.get(roleId),
+  ).filter(Boolean);
 
   if (roles.length !== STAFF_APPLY_ROLE_IDS.length) {
     return interaction.reply({
-      content: 'The staff roles are missing on this server. An admin needs to check the role IDs.',
+      content: 'The staff roles are missing on this server. Check `STAFF_APPLY_ROLE_IDS`.',
       ephemeral: true,
     });
   }
 
-  if (member.roles.cache.hasAll(...STAFF_APPLY_ROLE_IDS)) {
-    return interaction.reply({
-      content: 'You already have the staff roles.',
-      ephemeral: true,
-    });
-  }
-
-  const botMember = guild.members.me;
+  const botMember = interaction.guild.members.me;
   if (roles.some((role) => role.position >= botMember.roles.highest.position)) {
     return interaction.reply({
       content: "I can't assign the staff roles — my role is below them.",
@@ -629,56 +1068,98 @@ async function handleBecomeStaff(interaction) {
     });
   }
 
-  // Cached roles are the pre-button state, so this is either their existing
-  // higher rank or the bottom of the ladder.
-  const prefix = rankPrefixForMember(member) ?? PROMOTION_LADDER[0].prefix;
-
   try {
-    await member.roles.add(roles, `Staff button used by ${interaction.user.tag}`);
+    await member.roles.add(
+      roles,
+      `Staff application #${app.id} accepted by ${interaction.user.tag}`,
+    );
   } catch (error) {
-    console.error('Failed to add staff roles:', error);
+    console.error('Failed to add staff roles from an application:', error);
     return interaction.reply({
-      content: "I couldn't give you the staff roles. Ping an admin.",
+      content: "I couldn't give them the staff roles. Check my **Manage Roles** permission.",
       ephemeral: true,
     });
   }
 
+  await applyNicknamePrefix(
+    member,
+    PROMOTION_LADDER[0].prefix,
+    `Staff application #${app.id} accepted`,
+  );
+
+  app.status = 'accepted';
+  app.decidedBy = interaction.user.id;
+  app.decidedAt = new Date().toISOString();
+  saveApplications();
+
+  await interaction
+    .update({ embeds: [applicationEmbed(app)], components: [] })
+    .catch(() => {});
+
+  await member
+    .send(
+      '✅ Your staff application was **accepted**. Welcome to the team! A manager will get you started.',
+    )
+    .catch(() => {});
+
+  await logApplication(interaction.guild, app, 'accepted');
+}
+
+async function handleApplicationDenySubmit(interaction) {
+  if (!canManageApplications(interaction.member, interaction.guild)) {
+    return interaction.reply({
+      content:
+        'Only the **Owner**, **Developer**, **Community Manager** and **Head Administrator** can review applications.',
+      ephemeral: true,
+    });
+  }
+
+  const id = interaction.customId.slice('apply_deny_modal_'.length);
+  const app = applicationState.applications[id];
+
+  if (!app || app.guildId !== interaction.guild.id) {
+    return interaction.reply({
+      content: 'This application is no longer available.',
+      ephemeral: true,
+    });
+  }
+
+  if (app.status !== 'pending') {
+    return interaction.reply({
+      content: `This application was already ${app.status}.`,
+      ephemeral: true,
+    });
+  }
+
+  const reason = interaction.fields.getTextInputValue('deny_reason').trim();
+  app.status = 'denied';
+  app.decidedBy = interaction.user.id;
+  app.decidedAt = new Date().toISOString();
+  app.reason = reason;
+  saveApplications();
+
+  if (interaction.message) {
+    await interaction.message
+      .edit({ embeds: [applicationEmbed(app)], components: [] })
+      .catch(() => {});
+  }
+
   await interaction.reply({
-    content: `Welcome to the team! You now have **${roles.map((role) => role.name).join('** and **')}**.`,
+    content: `Denied application #${String(app.id).padStart(4, '0')}.`,
     ephemeral: true,
   });
 
-  await applyNicknamePrefix(
-    member,
-    prefix,
-    `Staff button used by ${interaction.user.tag}`,
-  );
-
-  const logChannel = await getTextChannel(guild, CHANNELS.staffLogs);
-  if (logChannel) {
-    await logChannel
-      .send({
-        embeds: [
-          {
-            color: 0x57f287,
-            title: 'Staff Button Used',
-            description: `<@${interaction.user.id}> (${interaction.user.tag}) received **${roles
-              .map((role) => role.name)
-              .join('** and **')}**.`,
-            fields: [
-              {
-                name: 'Account created',
-                value: `<t:${Math.floor(interaction.user.createdTimestamp / 1000)}:D>`,
-                inline: true,
-              },
-            ],
-            timestamp: new Date().toISOString(),
-          },
-        ],
-      })
-      .catch((error) => console.error('Failed to log staff button:', error));
+  const member = await interaction.guild.members.fetch(app.userId).catch(() => null);
+  if (member) {
+    await member
+      .send(`❌ Your staff application was **denied**.\n**Reason:** ${reason}`)
+      .catch(() => {});
   }
+
+  await logApplication(interaction.guild, app, 'denied');
 }
+
+loadApplications();
 
 // ---------------------------------------------------------------------------
 // Server Start-Up (/ssu) votes
@@ -1160,11 +1641,20 @@ function isStaffMember(member) {
   );
 }
 
+function hasAnyRole(member, guild, roleIds) {
+  if (!member || !member.roles) return false;
+  if (guild && guild.ownerId === member.id) return true;
+  return roleIds.some((roleId) => member.roles.cache.has(roleId));
+}
+
+// The four manager ranks: Owner, Developer, Community Manager, Head Administrator.
+function hasManagerRole(member, guild) {
+  return hasAnyRole(member, guild, MOD_PREFIX_ROLE_IDS);
+}
+
 // rl! commands are limited to the top staff ranks.
 function canUsePrefixCommands(member) {
-  if (!member || !member.roles) return false;
-  if (member.guild?.ownerId === member.id) return true;
-  return MOD_PREFIX_ROLE_IDS.some((roleId) => member.roles.cache.has(roleId));
+  return hasManagerRole(member, member?.guild);
 }
 
 function resolveInfractionRole(guild, type) {
@@ -1273,6 +1763,11 @@ async function handleInfract(interaction) {
       });
     }
 
+    recordActivity(guild, {
+      userId: interaction.user.id,
+      type: 'infraction',
+      targetId: user.id,
+    });
     return sendInfractionReceipt(interaction, user, type, reason, true);
   }
 
@@ -1355,6 +1850,12 @@ async function handleInfract(interaction) {
     const prefix = rankChange.toIndex >= 0 ? PROMOTION_LADDER[rankChange.toIndex].prefix : null;
     await applyNicknamePrefix(member, prefix, `Staff demotion — ${reason}`);
   }
+
+  recordActivity(guild, {
+    userId: interaction.user.id,
+    type: 'infraction',
+    targetId: user.id,
+  });
 
   return sendInfractionReceipt(
     interaction,
@@ -1577,6 +2078,12 @@ async function handleRankChange(interaction, action) {
   // in #promotions. /setrank follows the direction of the change.
   const isDemotion = toIndex < fromIndex;
   const recordChannelId = isDemotion ? CHANNELS.infractions : CHANNELS.promotions;
+
+  recordActivity(guild, {
+    userId: interaction.user.id,
+    type: isDemotion ? 'demotion' : 'promotion',
+    targetId: user.id,
+  });
 
   const embed = {
     color: isDemotion ? 0xed4245 : 0x57f287,
@@ -1880,6 +2387,12 @@ async function logShift(guild, { action, member, actor, duration }) {
 
 async function startShift(guild, member, actor) {
   const key = shiftKey(guild.id, member.id);
+  if (member.roles.cache.has(LOA.roleId)) {
+    return {
+      ok: false,
+      message: `<@${member.id}> is on LOA and can’t start a shift until it ends.`,
+    };
+  }
   if (shiftState.active[key]) {
     return { ok: false, message: `<@${member.id}> is already on shift.` };
   }
@@ -2040,6 +2553,15 @@ async function handleShiftCommand(interaction) {
     });
   }
 
+  if (sub === 'active' || sub === 'leaderboard') {
+    if (!isStaffMember(interaction.member)) {
+      return interaction.reply({
+        content: 'Only staff can view shifts.',
+        ephemeral: true,
+      });
+    }
+  }
+
   if (sub === 'active') {
     const prefix = `${guild.id}:`;
     const rows = Object.entries(shiftState.active)
@@ -2182,6 +2704,751 @@ async function handleShiftButton(interaction) {
 }
 
 loadShifts();
+
+// ---------------------------------------------------------------------------
+// Leave of Absence (/loa): request -> managers approve/deny -> auto-expire.
+// ---------------------------------------------------------------------------
+
+const LOA_STATE_FILE = path.join(__dirname, 'data', 'loa.json');
+const loaState = { counter: 0, requests: {} };
+
+function loadLoa() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(LOA_STATE_FILE, 'utf8'));
+    loaState.counter = Number(raw.counter) || 0;
+    loaState.requests = raw.requests && typeof raw.requests === 'object' ? raw.requests : {};
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the LOA state:', error.message);
+    }
+  }
+}
+
+function saveLoa() {
+  try {
+    fs.mkdirSync(path.dirname(LOA_STATE_FILE), { recursive: true });
+    fs.writeFileSync(LOA_STATE_FILE, JSON.stringify(loaState, null, 2));
+  } catch (error) {
+    console.warn('Could not save the LOA state:', error.message);
+  }
+}
+
+function canManageLoa(member, guild) {
+  return hasAnyRole(member, guild, LOA.managerRoleIds);
+}
+
+// YYYY-MM-DD -> UTC midnight, or null when the date is invalid.
+function parseLoaDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+function activeLoaFor(guildId, userId) {
+  const now = Date.now();
+  return (
+    Object.values(loaState.requests)
+      .filter(
+        (request) =>
+          request.guildId === guildId &&
+          request.userId === userId &&
+          (request.status === 'pending' ||
+            (request.status === 'approved' && request.endAt > now)),
+      )
+      .sort((a, b) => b.startAt - a.startAt)[0] ?? null
+  );
+}
+
+function loaStatusLabel(request) {
+  if (request.status === 'approved') return `✅ Approved by <@${request.decidedBy}>`;
+  if (request.status === 'denied') {
+    return `❌ Denied by <@${request.decidedBy}>${
+      request.denyReason ? ` — ${request.denyReason}` : ''
+    }`;
+  }
+  if (request.status === 'cancelled') return '⚪ Cancelled';
+  if (request.status === 'expired') return '⌛ Ended';
+  return '🕓 Waiting for a manager';
+}
+
+function loaEmbed(request) {
+  const approved = request.status === 'approved';
+  const denied = request.status === 'denied';
+  return {
+    color: approved ? 0x57f287 : denied ? 0xed4245 : 0xfee75c,
+    title: 'Leave of Absence Request',
+    description: `<@${request.userId}> requested leave.`,
+    fields: [
+      { name: 'From', value: `<t:${Math.floor(request.startAt / 1000)}:D>`, inline: true },
+      { name: 'Until', value: `<t:${Math.floor(request.endAt / 1000)}:D>`, inline: true },
+      { name: 'Reason', value: request.reason },
+      ...(request.status === 'denied' && request.denyReason
+        ? [{ name: 'Denial reason', value: request.denyReason }]
+        : []),
+      { name: 'Status', value: loaStatusLabel(request) },
+    ],
+    timestamp: request.requestedAt,
+  };
+}
+
+function loaButtons(request) {
+  if (request.status !== 'pending') return [];
+  return [
+    {
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: 3,
+          custom_id: `loa_approve_${request.id}`,
+          label: 'Approve',
+          emoji: { name: '✅' },
+        },
+        {
+          type: 2,
+          style: 4,
+          custom_id: `loa_deny_${request.id}`,
+          label: 'Deny',
+          emoji: { name: '❌' },
+        },
+      ],
+    },
+  ];
+}
+
+async function refreshLoaMessage(guild, request) {
+  if (!request.messageId) return;
+  const channel = await getTextChannel(guild, request.channelId || LOA.requestChannelId);
+  if (!channel) return;
+  const message = await channel.messages.fetch(request.messageId).catch(() => null);
+  if (!message) return;
+  await message
+    .edit({ embeds: [loaEmbed(request)], components: loaButtons(request) })
+    .catch(() => {});
+}
+
+async function logLoaDecision(guild, request, kind) {
+  const channel = await getTextChannel(guild, LOA.logChannelId);
+  if (!channel) return;
+
+  const titles = {
+    approved: 'LOA Approved',
+    denied: 'LOA Denied',
+    cancelled: 'LOA Cancelled',
+    expired: 'LOA Ended',
+  };
+
+  await channel
+    .send({
+      embeds: [
+        {
+          color: kind === 'approved' ? 0x57f287 : kind === 'denied' ? 0xed4245 : 0x95a5a6,
+          title: titles[kind] || 'LOA Update',
+          description: `<@${request.userId}> (${request.tag})`,
+          fields: [
+            { name: 'From', value: `<t:${Math.floor(request.startAt / 1000)}:D>`, inline: true },
+            { name: 'Until', value: `<t:${Math.floor(request.endAt / 1000)}:D>`, inline: true },
+            { name: 'Reason', value: request.reason },
+            ...(request.denyReason && kind === 'denied'
+              ? [{ name: 'Denial reason', value: request.denyReason }]
+              : []),
+            ...(request.decidedBy
+              ? [{ name: 'By', value: `<@${request.decidedBy}>`, inline: true }]
+              : []),
+          ],
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    })
+    .catch((error) => console.warn('Could not log the LOA decision:', error.message));
+}
+
+async function handleLoaCommand(interaction) {
+  const sub = interaction.options.getSubcommand();
+  if (sub === 'request') return requestLoa(interaction);
+  if (sub === 'status') return showLoaStatus(interaction);
+  return cancelLoa(interaction);
+}
+
+async function requestLoa(interaction) {
+  const guild = interaction.guild;
+  const member = interaction.member;
+
+  if (!isStaffMember(member)) {
+    return interaction.reply({
+      content: 'Only staff can request a Leave of Absence.',
+      ephemeral: true,
+    });
+  }
+
+  if (activeLoaFor(guild.id, interaction.user.id)) {
+    return interaction.reply({
+      content: 'You already have a pending or active LOA. Use `/loa status` to see it.',
+      ephemeral: true,
+    });
+  }
+
+  const startRaw = (interaction.options.getString('start') || '').trim();
+  const endRaw = interaction.options.getString('end').trim();
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+
+  const startDate = startRaw
+    ? parseLoaDate(startRaw)
+    : parseLoaDate(today.toISOString().slice(0, 10));
+  const endDate = parseLoaDate(endRaw);
+
+  if (!startDate) {
+    return interaction.reply({
+      content: 'Start date must look like `2026-12-20` (YYYY-MM-DD).',
+      ephemeral: true,
+    });
+  }
+  if (!endDate) {
+    return interaction.reply({
+      content: 'End date must look like `2026-12-27` (YYYY-MM-DD).',
+      ephemeral: true,
+    });
+  }
+
+  const startAt = startDate.getTime();
+  const endAt = endDate.getTime() + 86400000 - 1;
+
+  if (endAt < today.getTime()) {
+    return interaction.reply({
+      content: 'That end date is already in the past.',
+      ephemeral: true,
+    });
+  }
+  if (endAt < startAt) {
+    return interaction.reply({
+      content: 'The end date must be on or after the start date.',
+      ephemeral: true,
+    });
+  }
+  if (endAt - startAt > LOA.maxDays * 86400000) {
+    return interaction.reply({
+      content: `An LOA can be at most **${LOA.maxDays} days** long.`,
+      ephemeral: true,
+    });
+  }
+
+  const reason = interaction.options.getString('reason').trim();
+  const channel = await getTextChannel(guild, LOA.requestChannelId);
+
+  if (!channel) {
+    return interaction.reply({
+      content: 'The LOA request channel is missing. Check `LOA.requestChannelId` in config.js.',
+      ephemeral: true,
+    });
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const request = {
+    id: loaState.counter + 1,
+    guildId: guild.id,
+    userId: interaction.user.id,
+    tag: interaction.user.tag,
+    startAt,
+    endAt,
+    reason,
+    status: 'pending',
+    requestedAt: new Date().toISOString(),
+    decidedBy: null,
+    decidedAt: null,
+    messageId: null,
+    channelId: channel.id,
+  };
+
+  const message = await channel
+    .send({ embeds: [loaEmbed(request)], components: loaButtons(request) })
+    .catch((error) => {
+      console.error('Failed to post the LOA request:', error);
+      return null;
+    });
+
+  if (!message) {
+    return interaction.editReply({
+      content: 'I couldn’t post your LOA request. Ping an admin.',
+    });
+  }
+
+  request.messageId = message.id;
+  loaState.counter = request.id;
+  loaState.requests[request.id] = request;
+  saveLoa();
+
+  return interaction.editReply({
+    content: '✅ LOA request submitted — a manager will review it.',
+  });
+}
+
+async function showLoaStatus(interaction) {
+  const guild = interaction.guild;
+  const request =
+    activeLoaFor(guild.id, interaction.user.id) ??
+    Object.values(loaState.requests)
+      .filter((entry) => entry.guildId === guild.id && entry.userId === interaction.user.id)
+      .sort((a, b) => new Date(b.requestedAt) - new Date(a.requestedAt))[0] ??
+    null;
+
+  if (!request) {
+    return interaction.reply({
+      content: 'You have no LOA requests on record.',
+      ephemeral: true,
+    });
+  }
+
+  return interaction.reply({ embeds: [loaEmbed(request)], ephemeral: true });
+}
+
+async function cancelLoa(interaction) {
+  const guild = interaction.guild;
+  const request = activeLoaFor(guild.id, interaction.user.id);
+
+  if (!request) {
+    return interaction.reply({
+      content: 'You have no pending or active LOA to cancel.',
+      ephemeral: true,
+    });
+  }
+
+  if (request.status === 'approved') {
+    const member = await guild.members.fetch(interaction.user.id).catch(() => null);
+    const role = guild.roles.cache.get(LOA.roleId);
+    if (member && role) {
+      await member.roles.remove(role, 'LOA cancelled').catch(() => {});
+    }
+  }
+
+  request.status = 'cancelled';
+  request.decidedBy = interaction.user.id;
+  request.decidedAt = new Date().toISOString();
+  saveLoa();
+
+  await refreshLoaMessage(guild, request);
+  await logLoaDecision(guild, request, 'cancelled');
+
+  return interaction.reply({ content: '⚪ Your LOA was cancelled.', ephemeral: true });
+}
+
+async function handleLoaDecision(interaction, action) {
+  if (!canManageLoa(interaction.member, interaction.guild)) {
+    return interaction.reply({
+      content:
+        'Only the **Owner**, **Developer**, **Community Manager** and **Head Administrator** can decide LOAs.',
+      ephemeral: true,
+    });
+  }
+
+  const id = interaction.customId.split('_').pop();
+  const request = loaState.requests[id];
+
+  if (!request || request.guildId !== interaction.guild.id) {
+    return interaction.reply({
+      content: 'This LOA request is no longer available.',
+      ephemeral: true,
+    });
+  }
+
+  if (request.status !== 'pending') {
+    return interaction.reply({
+      content: `This LOA request was already ${request.status}.`,
+      ephemeral: true,
+    });
+  }
+
+  if (action === 'deny') {
+    const modal = new ModalBuilder()
+      .setCustomId(`loa_deny_modal_${id}`)
+      .setTitle('Deny Leave of Absence');
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('deny_reason')
+          .setLabel('Reason (sent to the member)')
+          .setStyle(TextInputStyle.Paragraph)
+          .setMaxLength(500)
+          .setRequired(true),
+      ),
+    );
+    return interaction.showModal(modal);
+  }
+
+  const guild = interaction.guild;
+  const member = await guild.members.fetch(request.userId).catch(() => null);
+
+  if (!member) {
+    return interaction.reply({
+      content: 'That member is no longer in the server.',
+      ephemeral: true,
+    });
+  }
+
+  if (request.endAt <= Date.now()) {
+    return interaction.reply({
+      content: 'This LOA has already passed its end date — deny it instead of approving.',
+      ephemeral: true,
+    });
+  }
+
+  const role = guild.roles.cache.get(LOA.roleId);
+  if (!role) {
+    return interaction.reply({
+      content: 'The **On LOA** role is missing. Check `LOA.roleId` in config.js.',
+      ephemeral: true,
+    });
+  }
+
+  // Do not keep a shift timer running while someone is on leave.
+  if (activeShift(guild.id, request.userId)) {
+    await endShift(guild, member, interaction.member).catch(() => {});
+  }
+
+  try {
+    await member.roles.add(role, `LOA approved by ${interaction.user.tag}`);
+  } catch (error) {
+    console.error('Failed to add the LOA role:', error);
+    return interaction.reply({
+      content: "I couldn't give them the **On LOA** role. Check my **Manage Roles** permission.",
+      ephemeral: true,
+    });
+  }
+
+  request.status = 'approved';
+  request.decidedBy = interaction.user.id;
+  request.decidedAt = new Date().toISOString();
+  saveLoa();
+
+  await interaction.update({ embeds: [loaEmbed(request)], components: [] }).catch(() => {});
+
+  await member
+    .send(
+      `✅ Your LOA was **approved** for <t:${Math.floor(
+        request.startAt / 1000,
+      )}:D> → <t:${Math.floor(request.endAt / 1000)}:D>. The On LOA role has been added.`,
+    )
+    .catch(() => {});
+
+  await logLoaDecision(guild, request, 'approved');
+}
+
+async function handleLoaDenySubmit(interaction) {
+  if (!canManageLoa(interaction.member, interaction.guild)) {
+    return interaction.reply({
+      content:
+        'Only the **Owner**, **Developer**, **Community Manager** and **Head Administrator** can decide LOAs.',
+      ephemeral: true,
+    });
+  }
+
+  const id = interaction.customId.slice('loa_deny_modal_'.length);
+  const request = loaState.requests[id];
+
+  if (!request || request.guildId !== interaction.guild.id) {
+    return interaction.reply({
+      content: 'This LOA request is no longer available.',
+      ephemeral: true,
+    });
+  }
+
+  if (request.status !== 'pending') {
+    return interaction.reply({
+      content: `This LOA request was already ${request.status}.`,
+      ephemeral: true,
+    });
+  }
+
+  const reason = interaction.fields.getTextInputValue('deny_reason').trim();
+  request.status = 'denied';
+  request.decidedBy = interaction.user.id;
+  request.decidedAt = new Date().toISOString();
+  request.denyReason = reason;
+  saveLoa();
+
+  if (interaction.message) {
+    await interaction.message.edit({ embeds: [loaEmbed(request)], components: [] }).catch(() => {});
+  } else {
+    await refreshLoaMessage(interaction.guild, request);
+  }
+
+  await interaction.reply({ content: 'Denied the LOA request.', ephemeral: true });
+
+  const member = await interaction.guild.members.fetch(request.userId).catch(() => null);
+  if (member) {
+    await member
+      .send(`❌ Your LOA request was **denied**.\n**Reason:** ${reason}`)
+      .catch(() => {});
+  }
+
+  await logLoaDecision(interaction.guild, request, 'denied');
+}
+
+async function sweepLoa() {
+  const now = Date.now();
+  const finished = Object.values(loaState.requests).filter(
+    (request) => request.status === 'approved' && request.endAt <= now,
+  );
+  if (!finished.length) return;
+
+  for (const request of finished) {
+    request.status = 'expired';
+    request.endedAt = new Date().toISOString();
+  }
+  saveLoa();
+
+  for (const request of finished) {
+    const guild = client?.guilds?.cache.get(request.guildId);
+    if (!guild) continue;
+
+    const member = await guild.members.fetch(request.userId).catch(() => null);
+    if (member) {
+      const role = guild.roles.cache.get(LOA.roleId);
+      if (role) await member.roles.remove(role, 'LOA ended').catch(() => {});
+      await member.send('⌛ Your LOA has ended. Welcome back!').catch(() => {});
+    }
+
+    await logLoaDecision(guild, request, 'expired');
+  }
+}
+
+loadLoa();
+setInterval(() => {
+  sweepLoa().catch((error) => console.error('LOA sweep failed:', error));
+}, 5 * 60 * 1000).unref?.();
+
+// ---------------------------------------------------------------------------
+// Weekly staff quota: shift hours plus logged moderation/rank actions.
+// ---------------------------------------------------------------------------
+
+const ACTIVITY_STATE_FILE = path.join(__dirname, 'data', 'activity.json');
+const QUOTA_STATE_FILE = path.join(__dirname, 'data', 'quotas.json');
+const activityState = { events: [] };
+const quotaState = { weeklyShiftMinutes: QUOTAS.defaultWeeklyHours * 60 };
+
+function loadActivity() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(ACTIVITY_STATE_FILE, 'utf8'));
+    activityState.events = Array.isArray(raw.events) ? raw.events : [];
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the activity log:', error.message);
+    }
+  }
+}
+
+function saveActivity() {
+  try {
+    const cutoff = Date.now() - 120 * 86400000;
+    activityState.events = activityState.events
+      .filter((event) => event && event.at >= cutoff)
+      .slice(-20000);
+    fs.mkdirSync(path.dirname(ACTIVITY_STATE_FILE), { recursive: true });
+    fs.writeFileSync(ACTIVITY_STATE_FILE, JSON.stringify(activityState, null, 2));
+  } catch (error) {
+    console.warn('Could not save the activity log:', error.message);
+  }
+}
+
+function loadQuotaState() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(QUOTA_STATE_FILE, 'utf8'));
+    const hours = Number(raw.weeklyShiftHours);
+    if (Number.isFinite(hours)) {
+      quotaState.weeklyShiftMinutes = Math.min(
+        QUOTAS.maxWeeklyHours,
+        Math.max(QUOTAS.minWeeklyHours, Math.round(hours)),
+      ) * 60;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Could not read the quota settings:', error.message);
+    }
+  }
+}
+
+function saveQuotaState() {
+  try {
+    fs.mkdirSync(path.dirname(QUOTA_STATE_FILE), { recursive: true });
+    fs.writeFileSync(
+      QUOTA_STATE_FILE,
+      JSON.stringify({ weeklyShiftHours: quotaState.weeklyShiftMinutes / 60 }, null, 2),
+    );
+  } catch (error) {
+    console.warn('Could not save the quota settings:', error.message);
+  }
+}
+
+function recordActivity(guild, { userId, type, targetId = null }) {
+  if (!guild || !userId) return;
+  if (!['infraction', 'promotion', 'demotion'].includes(type)) return;
+  activityState.events.push({
+    guildId: guild.id,
+    userId,
+    type,
+    targetId,
+    at: Date.now(),
+  });
+  saveActivity();
+}
+
+// Monday 00:00 UTC.
+function weekStartMs(now = Date.now()) {
+  const date = new Date(now);
+  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCDate(date.getUTCDate() - daysSinceMonday);
+  return date.getTime();
+}
+
+function weeklyActivityCounts(guildId, userId, since) {
+  const counts = { infraction: 0, promotion: 0, demotion: 0 };
+  for (const event of activityState.events) {
+    if (
+      event.guildId === guildId &&
+      event.userId === userId &&
+      event.at >= since &&
+      counts[event.type] !== undefined
+    ) {
+      counts[event.type] += 1;
+    }
+  }
+  return counts;
+}
+
+function weeklyShiftStats(guildId, userId, since) {
+  const now = Date.now();
+  let ms = 0;
+  let shifts = 0;
+
+  for (const entry of shiftState.history) {
+    if (entry.guildId !== guildId || entry.userId !== userId || entry.endAt < since) continue;
+    const start = Math.max(entry.startAt, since);
+    ms += Math.max(0, entry.endAt - start - (entry.breakMs || 0));
+    shifts += 1;
+  }
+
+  const active = activeShift(guildId, userId);
+  if (active) {
+    const start = Math.max(active.startAt, since);
+    const breakMs = active.breakMs + (active.breakStartedAt ? now - active.breakStartedAt : 0);
+    const windowBreak = Math.min(breakMs, Math.max(0, now - start));
+    ms += Math.max(0, now - start - windowBreak);
+  }
+
+  return { ms, shifts };
+}
+
+function quotaProgressBar(ratio) {
+  const blocks = 10;
+  const filled = Math.max(0, Math.min(blocks, Math.round(ratio * blocks)));
+  return `${'█'.repeat(filled)}${'░'.repeat(blocks - filled)}`;
+}
+
+async function handleQuotaCommand(interaction) {
+  const guild = interaction.guild;
+  const sub = interaction.options.getSubcommand();
+
+  if (sub === 'set') {
+    if (!hasAnyRole(interaction.member, guild, QUOTAS.managerRoleIds)) {
+      return interaction.reply({
+        content:
+          'Only the **Owner**, **Developer**, **Community Manager** and **Head Administrator** can set the quota.',
+        ephemeral: true,
+      });
+    }
+
+    const hours = interaction.options.getInteger('hours', true);
+    quotaState.weeklyShiftMinutes = hours * 60;
+    saveQuotaState();
+
+    return interaction.reply({
+      content: `📊 Weekly shift quota set to **${hours}h**.`,
+      ephemeral: true,
+    });
+  }
+
+  if (!isStaffMember(interaction.member)) {
+    return interaction.reply({
+      content: 'Only staff can check quotas.',
+      ephemeral: true,
+    });
+  }
+
+  const user = interaction.options.getUser('user') ?? interaction.user;
+  const isSelf = user.id === interaction.user.id;
+
+  if (!isSelf && !hasAnyRole(interaction.member, guild, QUOTAS.managerRoleIds)) {
+    return interaction.reply({
+      content: 'Only managers can check another member’s quota.',
+      ephemeral: true,
+    });
+  }
+
+  const member = await guild.members.fetch(user.id).catch(() => null);
+  if (!member) {
+    return interaction.reply({
+      content: 'That user is not in this server.',
+      ephemeral: true,
+    });
+  }
+
+  const since = weekStartMs();
+  const weekEnd = since + 7 * 86400000 - 1;
+  const { ms, shifts } = weeklyShiftStats(guild.id, user.id, since);
+  const counts = weeklyActivityCounts(guild.id, user.id, since);
+  const targetMs = Math.max(1, quotaState.weeklyShiftMinutes) * 60000;
+  const met = ms >= targetMs;
+  const ratio = ms / targetMs;
+
+  const embed = {
+    color: met ? 0x57f287 : 0xfee75c,
+    title: `📊 Weekly Quota — ${user.tag}`,
+    description: `${quotaProgressBar(ratio)} **${Math.round(ratio * 100)}%**`,
+    fields: [
+      {
+        name: 'Week',
+        value: `<t:${Math.floor(since / 1000)}:D> → <t:${Math.floor(weekEnd / 1000)}:D>`,
+        inline: false,
+      },
+      {
+        name: 'Shift time',
+        value: `${formatShiftTime(ms)} / ${formatShiftTime(targetMs)} ${met ? '✅' : '⚠️'}`,
+        inline: true,
+      },
+      { name: 'Shifts completed', value: String(shifts), inline: true },
+      { name: 'Infractions issued', value: String(counts.infraction), inline: true },
+      { name: 'Promotions', value: String(counts.promotion), inline: true },
+      { name: 'Demotions', value: String(counts.demotion), inline: true },
+      {
+        name: 'Status',
+        value: met
+          ? '✅ Quota met'
+          : `⚠️ ${formatShiftTime(targetMs - ms)} of shift time remaining`,
+        inline: false,
+      },
+    ],
+    footer: { text: 'Resets Monday 00:00 UTC • /quota set hours:<n>' },
+    timestamp: new Date().toISOString(),
+  };
+
+  return interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
+loadActivity();
+loadQuotaState();
 
 // ---------------------------------------------------------------------------
 // Support tickets: panel button -> private channel -> claim -> transcript.
@@ -3167,6 +4434,11 @@ async function handlePrefixCommand(message) {
     scheduleTempMute(key, state);
 
     const label = formatDurationMs(duration);
+    recordActivity(guild, {
+      userId: message.author.id,
+      type: 'infraction',
+      targetId: target.id,
+    });
     await postModerationLog(guild, {
       action: 'Temp mute',
       target: `<@${target.id}> (${target.user.tag})`,
@@ -3192,6 +4464,11 @@ async function handlePrefixCommand(message) {
     }
 
     await target.roles.add(role, `Mute by ${message.author.tag}: ${reason}`);
+    recordActivity(guild, {
+      userId: message.author.id,
+      type: 'infraction',
+      targetId: target.id,
+    });
     await postModerationLog(guild, {
       action: 'Mute',
       target: `<@${target.id}> (${target.user.tag})`,
@@ -3239,6 +4516,11 @@ async function handlePrefixCommand(message) {
     }
 
     await target.roles.add(nextRole, `Warning by ${message.author.tag}: ${reason}`);
+    recordActivity(guild, {
+      userId: message.author.id,
+      type: 'infraction',
+      targetId: target.id,
+    });
     await postModerationLog(guild, {
       action: nextRole.name,
       target: `<@${target.id}> (${target.user.tag})`,
@@ -3283,6 +4565,11 @@ async function handlePrefixCommand(message) {
       return reply('I couldn’t time them out. Check that I have **Moderate Members**.');
     }
 
+    recordActivity(guild, {
+      userId: message.author.id,
+      type: 'infraction',
+      targetId: target.id,
+    });
     await postModerationLog(guild, {
       action: 'Timeout',
       target: `<@${target.id}> (${target.user.tag})`,
@@ -3302,6 +4589,11 @@ async function handlePrefixCommand(message) {
       return reply('I couldn’t kick them. Check that I have **Kick Members** and a higher role.');
     }
 
+    recordActivity(guild, {
+      userId: message.author.id,
+      type: 'infraction',
+      targetId: target.id,
+    });
     await postModerationLog(guild, {
       action: 'Kick',
       target: `<@${target.id}> (${target.user.tag})`,
@@ -3321,6 +4613,11 @@ async function handlePrefixCommand(message) {
       return reply('I couldn’t ban them. Check that I have **Ban Members** and a higher role.');
     }
 
+    recordActivity(guild, {
+      userId: message.author.id,
+      type: 'infraction',
+      targetId: target.id,
+    });
     await postModerationLog(guild, {
       action: 'Ban',
       target: `<@${target.id}> (${target.user.tag})`,
