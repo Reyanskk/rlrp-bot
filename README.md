@@ -191,7 +191,7 @@ Trident-style shift tracking with the **🟢 On Shift** and **🟡 On Break** ro
 | --- | --- |
 | `/shift manage` | private panel with **Start shift**, **Break / End break**, **End shift** *(staff)* |
 | `/shift active` | who is on shift right now, their timer, and break state *(staff)* |
-| `/shift leaderboard` | top 10 staff by total shift time (all time) *(staff)* |
+| `/shift leaderboard` | weekly quota leaderboard — staff ranked by shift time this week with ✅ met / time left *(staff)* |
 | `/shift stats [user]` | total time, finished shifts, current status |
 | `/shift admin user action:<start/break/end>` | manage somebody else's shift (Owner / Developer / Community Manager / Head Moderator) |
 

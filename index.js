@@ -184,7 +184,7 @@ const commands = [
       sub.setName('active').setDescription('See who is on shift right now'),
     )
     .addSubcommand((sub) =>
-      sub.setName('leaderboard').setDescription('Top staff by total shift time'),
+      sub.setName('leaderboard').setDescription('Weekly quota leaderboard for staff'),
     )
     .addSubcommand((sub) =>
       sub
@@ -523,7 +523,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             '`/ticketpanel` — post the Create Ticket panel (Manage Channels)',
             '`/serverstats` — member, staff, ticket, and AFK counts',
             '`/shift manage` — clock in, take a break, or clock out',
-            '`/shift active` / `leaderboard` / `stats` — shift tracking (active and leaderboard are staff-only)',
+            '`/shift active` / `leaderboard` / `stats` — shift tracking and weekly quota leaderboard (staff)',
             '`/loa request|status|cancel` — Leave of Absence (staff)',
             '`/quota view [user]` — weekly shift and activity quota (staff)',
             '`/version` — show the bot version, commit, and uptime',
@@ -2649,25 +2649,86 @@ async function handleShiftCommand(interaction) {
   }
 
   if (sub === 'leaderboard') {
-    const totals = shiftTotals(guild.id);
-    if (!totals.size) {
-      return interaction.reply({ content: 'No shifts recorded yet.', ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
+
+    let members;
+    try {
+      members = await guild.members.fetch();
+    } catch (error) {
+      console.warn('Could not list every member for the quota leaderboard:', error.message);
+      members = guild.members.cache;
     }
 
-    const top = [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+    const staff = [...members.values()].filter(
+      (member) => !member.user.bot && isStaffMember(member),
+    );
 
-    return interaction.reply({
+    if (!staff.length) {
+      return interaction.editReply({ content: 'No staff members found to rank yet.' });
+    }
+
+    const since = weekStartMs();
+    const weekEnd = since + 7 * 86400000 - 1;
+    const targetMs = Math.max(1, quotaState.weeklyShiftMinutes) * 60000;
+
+    const rows = staff
+      .map((member) => ({
+        member,
+        ms: weeklyShiftStats(guild.id, member.id, since).ms,
+        counts: weeklyActivityCounts(guild.id, member.id, since),
+        onLoa: member.roles.cache.has(LOA.roleId),
+      }))
+      .sort((a, b) => {
+        if (b.ms !== a.ms) return b.ms - a.ms;
+        const aActivity = a.counts.infraction + a.counts.promotion + a.counts.demotion;
+        const bActivity = b.counts.infraction + b.counts.promotion + b.counts.demotion;
+        if (bActivity !== aActivity) return bActivity - aActivity;
+        return a.member.user.username.localeCompare(b.member.user.username);
+      });
+
+    const MAX_DESCRIPTION = 3800;
+    const lines = [];
+    let length = 0;
+    let shown = 0;
+    const timeLabel = (ms) => (ms > 0 ? formatShiftTime(ms) : '0m');
+
+    for (const [index, row] of rows.entries()) {
+      const mention = `<@${row.member.id}>`;
+      let line;
+
+      if (row.onLoa) {
+        line = `**${index + 1}.** ${mention} — 🌴 On LOA`;
+      } else if (row.ms >= targetMs) {
+        line = `**${index + 1}.** ${mention} — **${timeLabel(row.ms)}** / ${formatShiftTime(targetMs)} ✅`;
+      } else {
+        const remaining = Math.max(0, targetMs - row.ms);
+        line = `**${index + 1}.** ${mention} — **${timeLabel(row.ms)}** / ${formatShiftTime(targetMs)} — ${formatShiftTime(remaining)} left`;
+      }
+
+      if (length + line.length + 1 > MAX_DESCRIPTION) break;
+      lines.push(line);
+      length += line.length + 1;
+      shown += 1;
+    }
+
+    const hidden = rows.length - shown;
+    if (hidden > 0) lines.push(`…and **${hidden}** more staff member${hidden === 1 ? '' : 's'}.`);
+
+    return interaction.editReply({
       embeds: [
         {
           color: 0xf1c40f,
-          title: '🏆 Shift Leaderboard',
-          description: top
-            .map(
-              ([userId, total], index) =>
-                `**${index + 1}.** <@${userId}> — **${formatShiftTime(total)}**`,
-            )
-            .join('\n'),
-          footer: { text: 'All-time total • active shifts included' },
+          title: '🏆 Weekly Quota Leaderboard',
+          description: lines.join('\n'),
+          fields: [
+            {
+              name: 'Week',
+              value: `<t:${Math.floor(since / 1000)}:D> → <t:${Math.floor(weekEnd / 1000)}:D>`,
+              inline: true,
+            },
+            { name: 'Weekly quota', value: formatShiftTime(targetMs), inline: true },
+          ],
+          footer: { text: 'Resets Monday 00:00 UTC • /quota set hours:<n>' },
           timestamp: new Date().toISOString(),
         },
       ],
