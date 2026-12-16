@@ -4,8 +4,6 @@ A small starter bot built with [discord.js](https://discord.js.org/), for applic
 
 ## Commands
 
-> Every slash-command, button, modal and DM reply is sent as an **embed**. `rl!` replies stay plain text, and the SSU hosted announcement keeps its exact plain-text format.
-
 - `/ping` — roundtrip and WebSocket latency
 - `/help` — list the commands
 - `/serverinfo` — server name, member count, owner, creation date
@@ -152,7 +150,7 @@ The **#become-staff** channel has a **Become Staff** button. Clicking it opens a
 
 ## Auto-replies
 
-When someone posts a message that is just **`code`** (case doesn't matter, `code?` / `Code!` work too), the bot replies with an embed containing the Emergency Hamburg private server code:
+When someone posts a message that is just **`code`** (case doesn't matter, `code?` / `Code!` work too), the bot replies with the Emergency Hamburg private server code:
 
 > 🚨 **Emergency Hamburg private server code:** `rd0ev5ei`
 > Jump in and join the crew!
@@ -208,7 +206,6 @@ Trident-style shift tracking with the **🟢 On Shift** and **🟡 On Break** ro
 2. The request is posted in **#🟥・loa-request** with **Approve / Deny** buttons.
 3. Approving adds the **On LOA** role, ends any active shift, and DMs the member; denying asks for a reason and DMs it.
 4. The role is removed automatically at the end date, and the member gets a "welcome back" DM. `/loa cancel` ends it early.
-5. Active LOAs are re-synced every 5 minutes, on startup, and when a member rejoins — if the **On LOA** role goes missing, it is added back.
 
 LOAs can be up to 180 days. Requests and active leaves are saved to `data/loa.json`, so restarts keep them.
 

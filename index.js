@@ -345,35 +345,6 @@ function startPresence(user) {
   presenceTimer = setInterval(apply, 20000);
 }
 
-const EMBED_COLOR = 0x5865f2;
-
-function textEmbed(description) {
-  return { color: EMBED_COLOR, description };
-}
-
-// Turns a plain "content" reply into an embed. Anything that already has an
-// embed is left alone.
-function embeddablePayload(payload) {
-  if (typeof payload === 'string') payload = { content: payload };
-  if (!payload || typeof payload !== 'object') return payload;
-  if (Array.isArray(payload.embeds) && payload.embeds.length) return payload;
-  if (typeof payload.content !== 'string' || !payload.content.trim()) return payload;
-
-  const { content, ...rest } = payload;
-  return { ...rest, embeds: [textEmbed(content)] };
-}
-
-// Slash commands, buttons and modals reply with embeds. rl! commands use
-// message.reply and stay as plain text.
-function embedInteractionReplies(interaction) {
-  for (const method of ['reply', 'followUp', 'editReply', 'update']) {
-    if (typeof interaction[method] !== 'function') continue;
-    const original = interaction[method].bind(interaction);
-    interaction[method] = (payload, ...args) =>
-      original(embeddablePayload(payload), ...args);
-  }
-}
-
 function registerClientHandlers(client) {
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
@@ -413,8 +384,6 @@ client.on(Events.GuildCreate, async (guild) => {
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  embedInteractionReplies(interaction);
-
   if (interaction.isButton()) {
     if (interaction.customId === STAFF_APPLY_BUTTON_ID) {
       await handleBecomeStaff(interaction);
@@ -627,24 +596,6 @@ client.on(Events.Error, (error) => console.error('Client error:', error));
 client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
   if (oldMember.roles.cache.equals(newMember.roles.cache)) return;
   syncRankPrefix(newMember, 'Staff roles changed').catch(() => {});
-});
-
-// If someone rejoins while their LOA is still running, give the role back.
-client.on(Events.GuildMemberAdd, async (member) => {
-  if (member.user.bot) return;
-
-  const now = Date.now();
-  const active = Object.values(loaState.requests).find(
-    (request) =>
-      request.guildId === member.guild.id &&
-      request.userId === member.id &&
-      request.status === 'approved' &&
-      request.endAt > now,
-  );
-  if (!active) return;
-
-  const applied = await ensureLoaRole(member.guild, member, 'LOA active — role restored on join');
-  if (!applied.ok) console.warn('Could not restore the LOA role on join:', applied.message);
 });
 
 // Text moderation commands (rl!mute, rl!warn, ...) and simple auto-replies.
@@ -1146,13 +1097,9 @@ async function handleApplicationDecision(interaction, action) {
     .catch(() => {});
 
   await member
-    .send({
-      embeds: [
-        textEmbed(
-          '✅ Your staff application was **accepted**. Welcome to the team! A manager will get you started.',
-        ),
-      ],
-    })
+    .send(
+      '✅ Your staff application was **accepted**. Welcome to the team! A manager will get you started.',
+    )
     .catch(() => {});
 
   await logApplication(interaction.guild, app, 'accepted');
@@ -1205,9 +1152,7 @@ async function handleApplicationDenySubmit(interaction) {
   const member = await interaction.guild.members.fetch(app.userId).catch(() => null);
   if (member) {
     await member
-      .send({
-        embeds: [textEmbed(`❌ Your staff application was **denied**.\n**Reason:** ${reason}`)],
-      })
+      .send(`❌ Your staff application was **denied**.\n**Reason:** ${reason}`)
       .catch(() => {});
   }
 
@@ -2882,35 +2827,6 @@ function loaButtons(request) {
   ];
 }
 
-// Adds the On LOA role, fetching the role if the cache is stale. Returns
-// { ok, message } so callers can show a useful error.
-async function ensureLoaRole(guild, member, reason) {
-  let role = guild.roles.cache.get(LOA.roleId);
-  if (!role) role = await guild.roles.fetch(LOA.roleId).catch(() => null);
-
-  if (!role) {
-    console.warn(`The On LOA role (${LOA.roleId}) is missing.`);
-    return {
-      ok: false,
-      message: 'The **On LOA** role is missing. Check `LOA.roleId` in config.js.',
-    };
-  }
-
-  if (member.roles.cache.has(role.id)) return { ok: true };
-
-  try {
-    await member.roles.add(role, reason);
-    return { ok: true };
-  } catch (error) {
-    console.error('Failed to add the On LOA role:', error);
-    return {
-      ok: false,
-      message:
-        "I couldn't give them the **On LOA** role. Check that my role is above it and that I have **Manage Roles**.",
-    };
-  }
-}
-
 async function refreshLoaMessage(guild, request) {
   if (!request.messageId) return;
   const channel = await getTextChannel(guild, request.channelId || LOA.requestChannelId);
@@ -3188,18 +3104,27 @@ async function handleLoaDecision(interaction, action) {
     });
   }
 
+  const role = guild.roles.cache.get(LOA.roleId);
+  if (!role) {
+    return interaction.reply({
+      content: 'The **On LOA** role is missing. Check `LOA.roleId` in config.js.',
+      ephemeral: true,
+    });
+  }
+
   // Do not keep a shift timer running while someone is on leave.
   if (activeShift(guild.id, request.userId)) {
     await endShift(guild, member, interaction.member).catch(() => {});
   }
 
-  const applied = await ensureLoaRole(
-    guild,
-    member,
-    `LOA approved by ${interaction.user.tag}`,
-  );
-  if (!applied.ok) {
-    return interaction.reply({ content: applied.message, ephemeral: true });
+  try {
+    await member.roles.add(role, `LOA approved by ${interaction.user.tag}`);
+  } catch (error) {
+    console.error('Failed to add the LOA role:', error);
+    return interaction.reply({
+      content: "I couldn't give them the **On LOA** role. Check my **Manage Roles** permission.",
+      ephemeral: true,
+    });
   }
 
   request.status = 'approved';
@@ -3210,15 +3135,11 @@ async function handleLoaDecision(interaction, action) {
   await interaction.update({ embeds: [loaEmbed(request)], components: [] }).catch(() => {});
 
   await member
-    .send({
-      embeds: [
-        textEmbed(
-          `✅ Your LOA was **approved** for <t:${Math.floor(
-            request.startAt / 1000,
-          )}:D> → <t:${Math.floor(request.endAt / 1000)}:D>. The On LOA role has been added.`,
-        ),
-      ],
-    })
+    .send(
+      `✅ Your LOA was **approved** for <t:${Math.floor(
+        request.startAt / 1000,
+      )}:D> → <t:${Math.floor(request.endAt / 1000)}:D>. The On LOA role has been added.`,
+    )
     .catch(() => {});
 
   await logLoaDecision(guild, request, 'approved');
@@ -3268,9 +3189,7 @@ async function handleLoaDenySubmit(interaction) {
   const member = await interaction.guild.members.fetch(request.userId).catch(() => null);
   if (member) {
     await member
-      .send({
-        embeds: [textEmbed(`❌ Your LOA request was **denied**.\n**Reason:** ${reason}`)],
-      })
+      .send(`❌ Your LOA request was **denied**.\n**Reason:** ${reason}`)
       .catch(() => {});
   }
 
@@ -3279,46 +3198,29 @@ async function handleLoaDenySubmit(interaction) {
 
 async function sweepLoa() {
   const now = Date.now();
-  const approved = Object.values(loaState.requests).filter(
-    (request) => request.status === 'approved',
+  const finished = Object.values(loaState.requests).filter(
+    (request) => request.status === 'approved' && request.endAt <= now,
   );
-  const finished = approved.filter((request) => request.endAt <= now);
-  const active = approved.filter((request) => request.endAt > now);
+  if (!finished.length) return;
 
-  if (finished.length) {
-    for (const request of finished) {
-      request.status = 'expired';
-      request.endedAt = new Date().toISOString();
-    }
-    saveLoa();
-
-    for (const request of finished) {
-      const guild = client?.guilds?.cache.get(request.guildId);
-      if (!guild) continue;
-
-      const member = await guild.members.fetch(request.userId).catch(() => null);
-      if (member) {
-        await member.roles.remove(LOA.roleId, 'LOA ended').catch(() => {});
-        await member
-          .send({ embeds: [textEmbed('⌛ Your LOA has ended. Welcome back!')] })
-          .catch(() => {});
-      }
-
-      await logLoaDecision(guild, request, 'expired');
-    }
+  for (const request of finished) {
+    request.status = 'expired';
+    request.endedAt = new Date().toISOString();
   }
+  saveLoa();
 
-  // Restore the role for active leaves — this covers bot restarts and members
-  // who rejoined while their LOA was still running.
-  for (const request of active) {
+  for (const request of finished) {
     const guild = client?.guilds?.cache.get(request.guildId);
     if (!guild) continue;
 
     const member = await guild.members.fetch(request.userId).catch(() => null);
-    if (!member) continue;
+    if (member) {
+      const role = guild.roles.cache.get(LOA.roleId);
+      if (role) await member.roles.remove(role, 'LOA ended').catch(() => {});
+      await member.send('⌛ Your LOA has ended. Welcome back!').catch(() => {});
+    }
 
-    const applied = await ensureLoaRole(guild, member, 'LOA active — role restored');
-    if (!applied.ok) console.warn('Could not restore an active LOA role:', applied.message);
+    await logLoaDecision(guild, request, 'expired');
   }
 }
 
@@ -4100,15 +4002,11 @@ async function handleAfk(message) {
 
     return message
       .reply({
-        embeds: [
-          textEmbed(
-            existed
-              ? `😴 AFK timer restarted${reason ? ` — ${reason}` : ''}.`
-              : reason
-                ? `😴 You're now AFK — ${reason}. I'll tell anyone who pings or replies to you.`
-                : "😴 You're now AFK. I'll tell anyone who pings or replies to you.",
-          ),
-        ],
+        content: existed
+          ? `😴 AFK timer restarted${reason ? ` — ${reason}` : ''}.`
+          : reason
+            ? `😴 You're now AFK — ${reason}. I'll tell anyone who pings or replies to you.`
+            : "😴 You're now AFK. I'll tell anyone who pings or replies to you.",
         allowedMentions: { repliedUser: true },
       })
       .catch(() => {});
@@ -4120,11 +4018,7 @@ async function handleAfk(message) {
     saveAfk();
     await message
       .reply({
-        embeds: [
-          textEmbed(
-            `👋 Welcome back <@${message.author.id}>! You were AFK for **${afkDuration(own.since)}**.`,
-          ),
-        ],
+        content: `👋 Welcome back <@${message.author.id}>! You were AFK for **${afkDuration(own.since)}**.`,
         allowedMentions: { repliedUser: true },
       })
       .catch(() => {});
@@ -4147,7 +4041,7 @@ async function handleAfk(message) {
   if (notices.length) {
     await message
       .reply({
-        embeds: [textEmbed(notices.join('\n'))],
+        content: notices.join('\n'),
         allowedMentions: { repliedUser: false, parse: [] },
       })
       .catch(() => {});
@@ -4185,7 +4079,7 @@ async function handleAutoReply(message) {
   autoReplyCooldowns.set(key, now + AUTO_REPLY_COOLDOWN_MS);
 
   await message
-    .reply({ embeds: [textEmbed(entry.message)], allowedMentions: { repliedUser: true } })
+    .reply({ content: entry.message, allowedMentions: { repliedUser: true } })
     .catch(() => {});
 }
 
