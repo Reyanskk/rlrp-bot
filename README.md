@@ -4,7 +4,7 @@ A small starter bot built with [discord.js](https://discord.js.org/), for applic
 
 ## Commands
 
-> Every slash-command, button, modal, DM reply, AFK notice and auto-reply is sent as an **embed**. `rl!` replies stay plain text. The SSU hosted announcement is an embed too; its Member-role ping stays in the message content because mentions inside embeds do not notify.
+> Every slash-command, button, modal and DM reply is sent as an **embed**. `rl!` replies stay plain text, and the SSU hosted announcement keeps its exact plain-text format.
 
 - `/ping` — roundtrip and WebSocket latency
 - `/help` — list the commands
