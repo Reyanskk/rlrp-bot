@@ -29,14 +29,19 @@ Wispbyte pulls from it, so updates are just a `git push` — no more zip uploads
 Startup command:
 
 ```bash
-npm ci --omit=dev && node index.js
+[ -d node_modules/discord.js ] || npm ci --omit=dev; node index.js
 ```
+
+Do **not** run `npm ci --omit=dev` on every start: it deletes and
+re-downloads `node_modules` each restart, which pegs the free CPU quota for
+minutes and hangs "Restarting…". Run `npm ci --omit=dev` by hand only after
+`package.json` changes.
 
 `Auto-update on startup` runs the pull before that command. If you turn it off,
 use:
 
 ```bash
-git pull --ff-only && npm ci --omit=dev && node index.js
+git pull --ff-only && ([ -d node_modules/discord.js ] || npm ci --omit=dev) && node index.js
 ```
 
 ## Updating later

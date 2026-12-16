@@ -88,7 +88,7 @@ Slash commands are registered per server: the bot registers them for every serve
    - `DISCORD_TOKEN` — your bot token
    - `CLIENT_ID` — `1581324996112945356`
    - `GUILD_ID` — `1580961576800751699`
-5. Set the install command to `npm ci --omit=dev` and the start command to `npm start`.
+5. Set the install command to `npm ci --omit=dev`, then set the start command to `[ -d node_modules/discord.js ] || npm ci --omit=dev; node index.js`. Running `npm ci` on every restart wastes the free CPU quota — only install when dependencies change.
 6. Start the server and wait for `Logged in as RLRP | Real Life Roleplay#5342` in the console.
 
 > Stop any local copy of the bot before starting the hosted one — running two copies of the same token makes the bot answer every command twice.
